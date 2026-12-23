@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>双栏媒体播放器</title>
+<style>
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #0b0e14;
+    color: #e0e6f0;
+    font-family: 'Segoe UI', Roboto, system-ui, sans-serif;
+    overflow: hidden;
+  }
+
+  .stage {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #05070b;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .player-root {
+    display: flex;
+    background: #000;
+    overflow: hidden;
+    position: relative;
+    box-shadow: 0 20px 60px rgba(0,0,0,.8);
+    transition: width 0.12s ease, height 0.12s ease;
+  }
+
+  .pane {
+    position: relative;
+    height: 100%;
+    background: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+    transition: width 0.12s ease;
+  }
+
+  #leftPane { border-right: 1px solid #1e2430; }
+  #rightPane { border-left: 1px solid #1e2430; }
+
+  .media-el {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: none;
+    background: #000;
+  }
+  .media-el.active { display: block; }
+
+  .drop-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 14, 22, 0.85);
+    color: #8b98b8;
+    font-size: 1rem;
+    font-weight: 600;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s;
+    text-align: center;
+    padding: 16px;
+    z-index: 5;
+  }
+  .pane.drag-over .drop-hint { opacity: 1; }
+
+  .controls {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    background: linear-gradient(transparent, rgba(0,0,0,0.88) 40%);
+    padding: 18px 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transform: translateY(100%);
+    transition: transform 0.22s ease;
+    z-index: 10;
+  }
+  .pane:hover .controls,
+  .controls.visible { transform: translateY(0); }
+
+  .progress-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.72rem;
+    color: #cfd8e8;
+  }
+  .progress-bar {
+    flex: 1;
+    height: 5px;
+    background: #3a4258;
+    border-radius: 3px;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: #5b8cff;
+    border-radius: 3px;
+    pointer-events: none;
+  }
+  .time-text {
+    min-width: 82px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .btn-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .ctrl-btn {
+    background: rgba(30, 36, 52, 0.7);
+    border: 1px solid #3e4459;
+    color: #e0e6f0;
+    width: 28px; height: 28px;
+    border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    font-size: 0.82rem;
+    transition: all 0.15s;
+    flex-shrink: 0;
+  }
+  .ctrl-btn:hover { background: #5b8cff; border-color: #5b8cff; color: #fff; }
+  .ctrl-btn:active { transform: scale(0.92); }
+  .ctrl-btn.speaker-active {
+    background: #2ecc71;
+    border-color: #2ecc71;
+    color: #0b0e14;
+    box-shadow: 0 0 10px #2ecc71;
+  }
+
+  .img-duration-box {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 2px;
+    padding-left: 6px;
+    border-left: 1px solid #3e4459;
+    font-size: 0.72rem;
+    color: #a6b0c7;
+  }
+  .img-duration-box input[type="number"] {
+    width: 42px;
+    background: #1e2332;
+    border: 1px solid #4e566b;
+    color: #ffb347;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    padding: 2px 3px;
+    text-align: center;
+  }
+  .img-duration-box input[type="number"]:focus { outline: 1px solid #5b8cff; }
+
+  .volume-inline {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 4px;
+    padding-left: 6px;
+    border-left: 1px solid #3e4459;
+  }
+  .volume-inline input[type="range"] {
+    width: 72px;
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    border-radius: 2px;
+    background: #3a4258;
+    outline: none;
+    cursor: pointer;
+  }
+  .volume-inline input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px; height: 12px;
+    border-radius: 50%;
+    background: #ffb347;
+    border: 1.5px solid #fff;
+    cursor: pointer;
+    box-shadow: 0 0 6px rgba(255,179,71,.8);
+  }
+
+  .file-label {
+    position: absolute;
+    top: 8px; left: 10px;
+    background: rgba(0,0,0,0.55);
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    color: #b7c0d0;
+    max-width: 80%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  video::-webkit-media-controls { display: none !important; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="player-root" id="playerRoot">
+
+    <!-- 左侧窗口 -->
+    <div class="pane" id="leftPane">
+      <div class="drop-hint">拖放图片 / 竖屏视频 / 文件夹到左侧<br>双击选择文件 · 单击暂停</div>
+      <div class="file-label" id="leftLabel">未加载</div>
+      <img class="media-el" id="leftImg" alt="">
+      <video class="media-el" id="leftVideo" preload="metadata" playsinline></video>
+      <div class="controls" id="leftControls">
+        <div class="progress-row">
+          <span id="leftCurTime">00:00</span>
+          <div class="progress-bar" id="leftProgress">
+            <div class="progress-fill" id="leftProgressFill"></div>
+          </div>
+          <span class="time-text" id="leftTotTime">00:00</span>
+        </div>
+        <div class="btn-row">
+          <button class="ctrl-btn" id="leftPrev" title="上一个">⏮</button>
+          <button class="ctrl-btn" id="leftPlay" title="播放/暂停">▶</button>
+          <button class="ctrl-btn" id="leftStop" title="停止">⏹</button>
+          <button class="ctrl-btn" id="leftNext" title="下一个">⏭</button>
+          <button class="ctrl-btn" id="leftSpeaker" title="切换到此窗口声音">🔇</button>
+          <div class="img-duration-box" title="静帧图片显示时长 / GIF 最短播放时长（秒）">
+            <span>🖼</span>
+            <input type="number" id="imgDurationInput" min="0.5" max="600" step="0.5" value="3">
+            <span>s</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧窗口 -->
+    <div class="pane" id="rightPane">
+      <div class="drop-hint">拖放视频 / 文件夹到右侧<br>双击选择文件 · 单击暂停</div>
+      <div class="file-label" id="rightLabel">未加载</div>
+      <img class="media-el" id="rightImg" alt="">
+      <video class="media-el" id="rightVideo" preload="metadata" playsinline></video>
+      <div class="controls" id="rightControls">
+        <div class="progress-row">
+          <span id="rightCurTime">00:00</span>
+          <div class="progress-bar" id="rightProgress">
+            <div class="progress-fill" id="rightProgressFill"></div>
+          </div>
+          <span class="time-text" id="rightTotTime">00:00</span>
+        </div>
+        <div class="btn-row">
+          <button class="ctrl-btn" id="rightPrev" title="上一个">⏮</button>
+          <button class="ctrl-btn" id="rightPlay" title="播放/暂停">▶</button>
+          <button class="ctrl-btn" id="rightStop" title="停止">⏹</button>
+          <button class="ctrl-btn" id="rightNext" title="下一个">⏭</button>
+          <button class="ctrl-btn" id="rightSpeaker" title="切换到此窗口声音">🔊</button>
+          <div class="volume-inline" title="整体音量">
+            <span style="font-size:0.8rem; color:#a6b0c7;">🔊</span>
+            <input type="range" id="masterVolSlider" min="0" max="100" value="80">
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  const stage = document.getElementById('stage');
+  const root = document.getElementById('playerRoot');
+
+  const panes = {
+    left: {
+      pane: document.getElementById('leftPane'),
+      img: document.getElementById('leftImg'),
+      video: document.getElementById('leftVideo'),
+      label: document.getElementById('leftLabel'),
+      controls: document.getElementById('leftControls'),
+      progress: document.getElementById('leftProgress'),
+      progressFill: document.getElementById('leftProgressFill'),
+      curTime: document.getElementById('leftCurTime'),
+      totTime: document.getElementById('leftTotTime'),
+      btnPlay: document.getElementById('leftPlay'),
+      btnStop: document.getElementById('leftStop'),
+      btnPrev: document.getElementById('leftPrev'),
+      btnNext: document.getElementById('leftNext'),
+      btnSpeaker: document.getElementById('leftSpeaker'),
+    },
+    right: {
+      pane: document.getElementById('rightPane'),
+      img: document.getElementById('rightImg'),
+      video: document.getElementById('rightVideo'),
+      label: document.getElementById('rightLabel'),
+      controls: document.getElementById('rightControls'),
+      progress: document.getElementById('rightProgress'),
+      progressFill: document.getElementById('rightProgressFill'),
+      curTime: document.getElementById('rightCurTime'),
+      totTime: document.getElementById('rightTotTime'),
+      btnPlay: document.getElementById('rightPlay'),
+      btnStop: document.getElementById('rightStop'),
+      btnPrev: document.getElementById('rightPrev'),
+      btnNext: document.getElementById('rightNext'),
+      btnSpeaker: document.getElementById('rightSpeaker'),
+    }
+  };
+
+  const state = {
+    left:  { files: [], index: -1, currentUrl: null, activeType: null, ratio: 9/16 },
+    right: { files: [], index: -1, currentUrl: null, activeType: null, ratio: 16/9 },
+    activeAudioPane: 'right',
+    lockedHeight: null,
+    imageTimer: null,
+    imageDuration: 3,
+    sessionId: 0
+  };
+
+  const IMG_EXTS = ['jpg','jpeg','png','gif','webp','bmp','svg'];
+  const VID_EXTS = ['mp4','mkv','ts','webm','mov','avi','m4v','3gp','flv'];
+
+  function getExt(name) {
+    const m = name.toLowerCase().match(/\.([a-z0-9]+)$/);
+    return m ? m[1] : '';
+  }
+  function isImgFile(name) { return IMG_EXTS.includes(getExt(name)); }
+  function isGifFile(name) { return getExt(name) === 'gif'; }
+  function isVidFile(name) { return VID_EXTS.includes(getExt(name)); }
+  function isMediaFile(name) { return isImgFile(name) || isVidFile(name); }
+
+  function fmtTime(sec) {
+    if (!isFinite(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  // ---------- 布局 ----------
+  function getRatios() {
+    const rRatio = state.right.ratio || 16 / 9;
+    const lRatio = Math.min(state.left.ratio || 9 / 16, 1);
+    return { rRatio, lRatio, totalRatio: rRatio + lRatio };
+  }
+
+  function applySize(H) {
+    const stageW = stage.clientWidth;
+    const stageH = stage.clientHeight;
+    const { rRatio, lRatio, totalRatio } = getRatios();
+
+    const maxHByWidth = stageW / totalRatio;
+    const finalH = Math.min(H, stageH, maxHByWidth);
+    const finalW = finalH * totalRatio;
+
+    root.style.width = Math.round(finalW) + 'px';
+    root.style.height = Math.round(finalH) + 'px';
+
+    panes.right.pane.style.width = Math.round(finalH * rRatio) + 'px';
+    panes.left.pane.style.width  = Math.round(finalH * lRatio) + 'px';
+
+    state.lockedHeight = finalH;
+  }
+
+  function fitToStage() {
+    const stageW = stage.clientWidth;
+    const stageH = stage.clientHeight;
+    const { totalRatio } = getRatios();
+    let H = stageH;
+    if (stageW / stageH < totalRatio) H = stageW / totalRatio;
+    applySize(H);
+  }
+
+  window.addEventListener('resize', fitToStage);
+
+  const ro = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const rect = entry.contentRect;
+      const { totalRatio } = getRatios();
+      const targetW = rect.height * totalRatio;
+      if (Math.abs(rect.width - targetW) > 2) applySize(rect.height);
+    }
+  });
+  ro.observe(root);
+
+  // ---------- 音频互斥 ----------
+  function setActiveAudio(paneKey) {
+    state.activeAudioPane = paneKey;
+    ['left','right'].forEach(k => {
+      const v = panes[k].video;
+      v.muted = (k !== paneKey);
+    });
+    updateSpeakerUI();
+  }
+
+  function updateSpeakerUI() {
+    ['left','right'].forEach(k => {
+      const btn = panes[k].btnSpeaker;
+      const v = panes[k].video;
+      const isActive = state.activeAudioPane === k && !v.muted;
+      btn.classList.toggle('speaker-active', isActive);
+      btn.textContent = isActive ? '🔊' : '🔇';
+    });
+  }
+
+  function initDefaultAudio() {
+    panes.left.video.muted = true;
+    panes.right.video.muted = false;
+    state.activeAudioPane = 'right';
+    updateSpeakerUI();
+  }
+
+  // ---------- 整体音量 ----------
+  const masterVolSlider = document.getElementById('masterVolSlider');
+  const masterVolInitial = 80;
+
+  function applyMasterVolume(percent) {
+    const val = Math.min(100, Math.max(0, percent));
+    const vol = val / 100;
+    panes.left.video.volume = vol;
+    panes.right.video.volume = vol;
+    masterVolSlider.style.background = `linear-gradient(to right, #5b8cff ${val}%, #3a4258 ${val}%)`;
+  }
+
+  masterVolSlider.addEventListener('input', (e) => {
+    applyMasterVolume(parseInt(e.target.value, 10));
+  });
+
+  // ---------- 图片时长输入 ----------
+  const imgDurationInput = document.getElementById('imgDurationInput');
+  imgDurationInput.addEventListener('change', () => {
+    let v = parseFloat(imgDurationInput.value);
+    if (!isFinite(v) || v < 0.5) v = 0.5;
+    if (v > 600) v = 600;
+    imgDurationInput.value = v;
+    state.imageDuration = v;
+
+    if (state.left.activeType === 'img' && state.left.files[state.left.index]) {
+      const f = state.left.files[state.left.index];
+      if (f && !isGifFile(f.name)) {
+        clearImageTimer();
+        scheduleNextImage(state.imageDuration * 1000);
+      }
+    }
+  });
+
+  // ---------- 定时器会话 ----------
+  function clearImageTimer() {
+    if (state.imageTimer) { clearTimeout(state.imageTimer); state.imageTimer = null; }
+    state.sessionId++;
+  }
+
+  function scheduleNextImage(ms) {
+    clearImageTimer();
+    const session = state.sessionId;
+    state.imageTimer = setTimeout(() => {
+      if (session !== state.sessionId) return;
+      state.imageTimer = null;
+      playNext('left');
+    }, ms);
+  }
+
+  // ---------- GIF 时长解析 ----------
+  function parseGifDuration(arrayBuffer) {
+    try {
+      const data = new Uint8Array(arrayBuffer);
+      const len = data.length;
+      if (len < 13) return 0;
+      if (data[0] !== 0x47 || data[1] !== 0x49 || data[2] !== 0x46) return 0;
+      let pos = 6;
+      const packed = data[pos + 4];
+      const gctFlag = (packed & 0x80) !== 0;
+      const gctSize = packed & 0x07;
+      pos += 7;
+      if (gctFlag) pos += 3 * (1 << (gctSize + 1));
+
+      let totalDelay = 0;
+      let delayFound = false;
+
+      while (pos < len) {
+        const blockType = data[pos];
+        pos++;
+        if (blockType === 0x3B) break;
+        if (blockType === 0x21) {
+          if (pos >= len) break;
+          const label = data[pos];
+          pos++;
+          if (label === 0xF9) {
+            if (pos + 4 > len) break;
+            const delay = data[pos + 2] | (data[pos + 3] << 8);
+            if (delay > 0) {
+              totalDelay += delay * 10;
+              delayFound = true;
+            }
+            pos += 5;
+            while (pos < len && data[pos] !== 0) {
+              const size = data[pos];
+              pos += 1 + size;
+            }
+            if (pos < len) pos++;
+          } else {
+            while (pos < len) {
+              const size = data[pos];
+              pos++;
+              if (size === 0) break;
+              pos += size;
+            }
+          }
+        } else if (blockType === 0x2C) {
+          if (pos + 9 > len) break;
+          const imgPacked = data[pos + 8];
+          pos += 9;
+          const lctFlag = (imgPacked & 0x80) !== 0;
+          const lctSize = imgPacked & 0x07;
+          if (lctFlag) pos += 3 * (1 << (lctSize + 1));
+          if (pos >= len) break;
+          pos++;
+          while (pos < len) {
+            const size = data[pos];
+            pos++;
+            if (size === 0) break;
+            pos += size;
+          }
+        } else {
+          break;
+        }
+      }
+      if (!delayFound) return 0;
+      return totalDelay;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  // ---------- 左侧图片 / GIF 调度 ----------
+  function scheduleLeftImageOrGif(file, url, imgEl, durationMs) {
+    clearImageTimer();
+    const session = state.sessionId;
+
+    if (!isGifFile(file.name)) {
+      scheduleNextImage(durationMs);
+      return;
+    }
+
+    imgEl.onload = null;
+
+    file.arrayBuffer().then(buf => {
+      if (session !== state.sessionId) return;
+      const gifMs = parseGifDuration(buf);
+
+      if (!gifMs || gifMs <= 0) {
+        scheduleNextImage(durationMs);
+        return;
+      }
+
+      if (gifMs >= durationMs) {
+        state.imageTimer = setTimeout(() => {
+          if (session !== state.sessionId) return;
+          state.imageTimer = null;
+          playNext('left');
+        }, gifMs);
+        return;
+      }
+
+      let elapsed = 0;
+      const tick = () => {
+        if (session !== state.sessionId) return;
+        elapsed += gifMs;
+        if (elapsed >= durationMs) {
+          state.imageTimer = null;
+          playNext('left');
+          return;
+        }
+        imgEl.src = '';
+        void imgEl.offsetWidth;
+        imgEl.src = url;
+        state.imageTimer = setTimeout(tick, gifMs);
+      };
+      state.imageTimer = setTimeout(tick, gifMs);
+    }).catch(() => {
+      if (session !== state.sessionId) return;
+      scheduleNextImage(durationMs);
+    });
+  }
+
+  // ---------- 文件条目递归（浏览器拖入文件夹用） ----------
+  // item 可以是 File 或 FileSystemEntry（webkitGetAsEntry）
+  function collectFilesFromEntries(entries) {
+    return new Promise((resolve) => {
+      const out = [];
+      let pending = entries.length;
+      if (pending === 0) { resolve(out); return; }
+
+      const done = () => {
+        pending--;
+        if (pending === 0) resolve(out);
+      };
+
+      entries.forEach(entry => {
+        if (entry.isFile) {
+          entry.file(file => {
+            if (isMediaFile(file.name)) out.push(file);
+            done();
+          }, done);
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          const readAll = () => {
+            reader.readEntries(async (batch) => {
+              if (batch.length === 0) {
+                done();
+                return;
+              }
+              // 递归读取子目录/文件
+              const sub = await collectFilesFromEntries(batch);
+              out.push(...sub);
+              readAll();
+            }, done);
+          };
+          readAll();
+        } else {
+          done();
+        }
+      });
+    });
+  }
+
+  // 递归扫描文件夹内所有媒体（按相对路径排序，保证目录顺序）
+  function flattenEntries(entries, basePath) {
+    return new Promise((resolve) => {
+      const out = [];
+      let pending = entries.length;
+      if (pending === 0) { resolve(out); return; }
+
+      const done = () => {
+        pending--;
+        if (pending === 0) resolve(out);
+      };
+
+      entries.forEach(entry => {
+        if (entry.isFile) {
+          entry.file(file => {
+            if (isMediaFile(file.name)) {
+              const relPath = basePath ? basePath + '/' + file.name : file.name;
+              out.push({ file, relPath });
+            }
+            done();
+          }, done);
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          const dirName = entry.name;
+          const newBase = basePath ? basePath + '/' + dirName : dirName;
+          const readAll = () => {
+            reader.readEntries(async (batch) => {
+              if (batch.length === 0) {
+                done();
+                return;
+              }
+              const sub = await flattenEntries(batch, newBase);
+              out.push(...sub);
+              readAll();
+            }, done);
+          };
+          readAll();
+        } else {
+          done();
+        }
+      });
+    });
+  }
+
+  // ---------- 加载文件 ----------
+  function loadFileToPane(paneKey, file, shouldPlay = true) {
+    const p = panes[paneKey];
+    const st = state[paneKey];
+
+    clearImageTimer();
+    if (st.currentUrl) URL.revokeObjectURL(st.currentUrl);
+    const url = URL.createObjectURL(file);
+    st.currentUrl = url;
+
+    p.img.classList.remove('active');
+    p.video.classList.remove('active');
+    p.img.onload = null;
+    p.video.onloadedmetadata = null;
+    p.video.ontimeupdate = null;
+    p.video.onended = null;
+    p.video.pause();
+    p.video.removeAttribute('src');
+    p.video.load();
+
+    p.label.textContent = file.name;
+
+    p.video.muted = (state.activeAudioPane !== paneKey);
+    p.video.volume = parseInt(masterVolSlider.value, 10) / 100;
+
+    if (isImgFile(file.name)) {
+      st.activeType = 'img';
+      p.img.src = url;
+      p.img.classList.add('active');
+      p.img.onload = () => {
+        const w = p.img.naturalWidth, h = p.img.naturalHeight;
+        if (w && h) {
+          let ratio = w / h;
+          if (paneKey === 'left') ratio = Math.min(ratio, 1);
+          st.ratio = ratio;
+        }
+        p.progressFill.style.width = '0%';
+        p.curTime.textContent = '00:00';
+        p.totTime.textContent = '00:00';
+        fitToStage();
+
+        if (paneKey === 'left') {
+          scheduleLeftImageOrGif(file, url, p.img, state.imageDuration * 1000);
+        }
+      };
+    } else if (isVidFile(file.name)) {
+      st.activeType = 'video';
+      p.video.src = url;
+      p.video.classList.add('active');
+      p.video.onloadedmetadata = () => {
+        const w = p.video.videoWidth, h = p.video.videoHeight;
+        if (w && h) {
+          let ratio = w / h;
+          if (paneKey === 'left') ratio = Math.min(ratio, 1);
+          st.ratio = ratio;
+        }
+        p.totTime.textContent = fmtTime(p.video.duration);
+        fitToStage();
+        if (shouldPlay) p.video.play().catch(()=>{});
+      };
+      p.video.ontimeupdate = () => {
+        if (p.video.duration) {
+          const pct = (p.video.currentTime / p.video.duration) * 100;
+          p.progressFill.style.width = pct + '%';
+          p.curTime.textContent = fmtTime(p.video.currentTime);
+        }
+      };
+      p.video.onended = () => playNext(paneKey);
+    }
+    updatePlayButtonUI(paneKey);
+    updateSpeakerUI();
+  }
+
+  function updatePlayButtonUI(paneKey) {
+    const p = panes[paneKey];
+    const v = p.video;
+    const isPlaying = !v.paused && !v.ended && v.readyState > 2;
+    p.btnPlay.textContent = isPlaying ? '⏸' : '▶';
+  }
+
+  function togglePlay(paneKey) {
+    const p = panes[paneKey];
+    if (state[paneKey].activeType === 'video') {
+      if (p.video.paused) p.video.play().catch(()=>{});
+      else p.video.pause();
+      updatePlayButtonUI(paneKey);
+    }
+  }
+
+  function stopPlay(paneKey) {
+    const p = panes[paneKey];
+    if (state[paneKey].activeType === 'video') {
+      p.video.pause();
+      p.video.currentTime = 0;
+      updatePlayButtonUI(paneKey);
+    }
+  }
+
+  function playNext(paneKey) {
+    const st = state[paneKey];
+    if (st.files.length === 0) return;
+    st.index = (st.index + 1) % st.files.length;
+    loadFileToPane(paneKey, st.files[st.index], true);
+  }
+
+  function playPrev(paneKey) {
+    const st = state[paneKey];
+    if (st.files.length === 0) return;
+    st.index = (st.index - 1 + st.files.length) % st.files.length;
+    loadFileToPane(paneKey, st.files[st.index], true);
+  }
+
+  // 设置播放列表并开始播放
+  function setPlaylist(paneKey, files) {
+    if (!files || files.length === 0) return;
+    // 排序：按名称/相对路径，数字自然排序
+    files.sort((a, b) => {
+      const na = a.relPath || a.name || '';
+      const nb = b.relPath || b.name || '';
+      return na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    const st = state[paneKey];
+    st.files = files.map(item => item.file || item); // 统一成 File 对象
+    st.index = 0;
+    loadFileToPane(paneKey, st.files[0], true);
+  }
+
+  // 处理拖拽（浏览器）
+  function handleDrop(paneKey, dataTransfer) {
+    if (!dataTransfer) return;
+    const items = dataTransfer.items;
+    if (items && items.length) {
+      const entries = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 兼容较老浏览器：webkitGetAsEntry 不在所有环境
+        const entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+        if (entry) entries.push(entry);
+      }
+      if (entries.length) {
+        flattenEntries(entries, '').then(list => {
+          if (list.length) setPlaylist(paneKey, list);
+        });
+        return;
+      }
+    }
+    // 回退：普通多文件
+    if (dataTransfer.files && dataTransfer.files.length) {
+      const files = Array.from(dataTransfer.files).filter(f => isMediaFile(f.name));
+      if (files.length) setPlaylist(paneKey, files.map(f => ({ file: f, relPath: f.name })));
+    }
+  }
+
+  // 处理文件对话框（多选）
+  function openFileDialog(paneKey) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = [...IMG_EXTS, ...VID_EXTS].map(e => '.' + e).join(',');
+    input.onchange = () => {
+      if (input.files && input.files.length) {
+        const files = Array.from(input.files)
+          .filter(f => isMediaFile(f.name))
+          .map(f => ({ file: f, relPath: f.name }));
+        if (files.length) setPlaylist(paneKey, files);
+      }
+    };
+    input.click();
+  }
+
+  // ---------- 控制条显隐 ----------
+  function bindHoverControls(paneKey) {
+    const pane = panes[paneKey].pane;
+    let hideTimer = null;
+    pane.addEventListener('mousemove', (e) => {
+      const rect = pane.getBoundingClientRect();
+      const fromBottom = rect.bottom - e.clientY;
+      if (fromBottom < 90) {
+        panes[paneKey].controls.classList.add('visible');
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          panes[paneKey].controls.classList.remove('visible');
+        }, 2000);
+      }
+    });
+    pane.addEventListener('mouseleave', () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      panes[paneKey].controls.classList.remove('visible');
+    });
+  }
+
+  // ---------- 进度拖拽 ----------
+  function bindProgress(paneKey) {
+    const p = panes[paneKey];
+    const bar = p.progress;
+    let dragging = false;
+    function seek(e) {
+      const rect = bar.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      if (p.video.duration) {
+        p.video.currentTime = ratio * p.video.duration;
+        p.progressFill.style.width = (ratio * 100) + '%';
+      }
+    }
+    bar.addEventListener('mousedown', (e) => { dragging = true; seek(e); e.stopPropagation(); });
+    window.addEventListener('mousemove', (e) => { if (dragging) seek(e); });
+    window.addEventListener('mouseup', () => { dragging = false; });
+  }
+
+  // ---------- 事件绑定 ----------
+  ['left','right'].forEach(key => {
+    const p = panes[key];
+
+    let clickTimer = null;
+    p.pane.addEventListener('click', (e) => {
+      if (e.target.closest('.controls')) return;
+      if (clickTimer) {
+        clearTimeout(clickTimer);
+        clickTimer = null;
+        openFileDialog(key);
+      } else {
+        clickTimer = setTimeout(() => {
+          clickTimer = null;
+          togglePlay(key);
+        }, 220);
+      }
+    });
+
+    p.pane.addEventListener('dragover', (e) => { e.preventDefault(); p.pane.classList.add('drag-over'); });
+    p.pane.addEventListener('dragleave', () => p.pane.classList.remove('drag-over'));
+    p.pane.addEventListener('drop', (e) => {
+      e.preventDefault();
+      p.pane.classList.remove('drag-over');
+      handleDrop(key, e.dataTransfer);
+    });
+
+    p.btnPlay.addEventListener('click', (e) => { e.stopPropagation(); togglePlay(key); });
+    p.btnStop.addEventListener('click', (e) => { e.stopPropagation(); stopPlay(key); });
+    p.btnPrev.addEventListener('click', (e) => { e.stopPropagation(); playPrev(key); });
+    p.btnNext.addEventListener('click', (e) => { e.stopPropagation(); playNext(key); });
+    p.btnSpeaker.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.activeAudioPane !== key) {
+        setActiveAudio(key);
+      } else {
+        const v = p.video;
+        v.muted = !v.muted;
+        if (v.muted) state.activeAudioPane = null;
+        updateSpeakerUI();
+      }
+    });
+
+    bindHoverControls(key);
+    bindProgress(key);
+  });
+
+  ['left','right'].forEach(key => {
+    const v = panes[key].video;
+    v.addEventListener('play', () => updatePlayButtonUI(key));
+    v.addEventListener('pause', () => updatePlayButtonUI(key));
+  });
+
+  // ---------- Tauri 环境：拖拽真实路径（可选启用） ----------
+  // 如果未来编译成 Tauri 并且后端提供 scan_folder 命令，会把路径列表交给后端扫描；
+  // 当前浏览器环境不执行这段，只在检测到 __TAURI__ 时才尝试。
+  async function tryTauriScan(paths) {
+    if (!window.__TAURI__) return null;
+    try {
+      const { invoke } = window.__TAURI__;
+      const result = await invoke('scan_media', { paths });
+      if (Array.isArray(result) && result.length) return result;
+    } catch (_) {}
+    return null;
+  }
+
+  // 初始化
+  fitToStage();
+  initDefaultAudio();
+  applyMasterVolume(masterVolInitial);
+  masterVolSlider.value = masterVolInitial;
+  state.imageDuration = 3;
+  imgDurationInput.value = 3;
+  panes.left.label.textContent = '拖入图片/视频/文件夹';
+  panes.right.label.textContent = '拖入视频/文件夹';
+})();
+</script>
+</body>
+</html>
