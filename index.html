@@ -339,7 +339,7 @@
   const VID_EXTS = ['mp4','mkv','ts','webm','mov','avi','m4v','3gp','flv'];
 
   function getExt(name) {
-    const m = name.toLowerCase().match(/\.([a-z0-9]+)$/);
+    const m = String(name).toLowerCase().match(/\.([a-z0-9]+)$/);
     return m ? m[1] : '';
   }
   function isImgFile(name) { return IMG_EXTS.includes(getExt(name)); }
@@ -454,7 +454,7 @@
 
     if (state.left.activeType === 'img' && state.left.files[state.left.index]) {
       const f = state.left.files[state.left.index];
-      if (f && !isGifFile(f.name)) {
+      if (f && !isGifFile(f.name || '')) {
         clearImageTimer();
         scheduleNextImage(state.imageDuration * 1000);
       }
@@ -473,7 +473,7 @@
     state.imageTimer = setTimeout(() => {
       if (session !== state.sessionId) return;
       state.imageTimer = null;
-      playNext('left');
+      playNextAny('left');
     }, ms);
   }
 
@@ -574,7 +574,7 @@
         state.imageTimer = setTimeout(() => {
           if (session !== state.sessionId) return;
           state.imageTimer = null;
-          playNext('left');
+          playNextAny('left');
         }, gifMs);
         return;
       }
@@ -585,7 +585,7 @@
         elapsed += gifMs;
         if (elapsed >= durationMs) {
           state.imageTimer = null;
-          playNext('left');
+          playNextAny('left');
           return;
         }
         imgEl.src = '';
@@ -600,48 +600,7 @@
     });
   }
 
-  // ---------- 文件条目递归（浏览器拖入文件夹用） ----------
-  // item 可以是 File 或 FileSystemEntry（webkitGetAsEntry）
-  function collectFilesFromEntries(entries) {
-    return new Promise((resolve) => {
-      const out = [];
-      let pending = entries.length;
-      if (pending === 0) { resolve(out); return; }
-
-      const done = () => {
-        pending--;
-        if (pending === 0) resolve(out);
-      };
-
-      entries.forEach(entry => {
-        if (entry.isFile) {
-          entry.file(file => {
-            if (isMediaFile(file.name)) out.push(file);
-            done();
-          }, done);
-        } else if (entry.isDirectory) {
-          const reader = entry.createReader();
-          const readAll = () => {
-            reader.readEntries(async (batch) => {
-              if (batch.length === 0) {
-                done();
-                return;
-              }
-              // 递归读取子目录/文件
-              const sub = await collectFilesFromEntries(batch);
-              out.push(...sub);
-              readAll();
-            }, done);
-          };
-          readAll();
-        } else {
-          done();
-        }
-      });
-    });
-  }
-
-  // 递归扫描文件夹内所有媒体（按相对路径排序，保证目录顺序）
+  // ---------- 浏览器文件夹递归 ----------
   function flattenEntries(entries, basePath) {
     return new Promise((resolve) => {
       const out = [];
@@ -685,13 +644,13 @@
     });
   }
 
-  // ---------- 加载文件 ----------
+  // ---------- 加载浏览器 File ----------
   function loadFileToPane(paneKey, file, shouldPlay = true) {
     const p = panes[paneKey];
     const st = state[paneKey];
 
     clearImageTimer();
-    if (st.currentUrl) URL.revokeObjectURL(st.currentUrl);
+    if (st.currentUrl && st.currentUrl.startsWith('blob:')) URL.revokeObjectURL(st.currentUrl);
     const url = URL.createObjectURL(file);
     st.currentUrl = url;
 
@@ -752,7 +711,79 @@
           p.curTime.textContent = fmtTime(p.video.currentTime);
         }
       };
-      p.video.onended = () => playNext(paneKey);
+      p.video.onended = () => playNextAny(paneKey);
+    }
+    updatePlayButtonUI(paneKey);
+    updateSpeakerUI();
+  }
+
+  // ---------- 加载 Tauri 路径项 ----------
+  function loadTauriItem(paneKey, item) {
+    const p = panes[paneKey];
+    const st = state[paneKey];
+
+    clearImageTimer();
+    if (st.currentUrl && st.currentUrl.startsWith('blob:')) URL.revokeObjectURL(st.currentUrl);
+    st.currentUrl = item.url;
+
+    p.img.classList.remove('active');
+    p.video.classList.remove('active');
+    p.img.onload = null;
+    p.video.onloadedmetadata = null;
+    p.video.ontimeupdate = null;
+    p.video.onended = null;
+    p.video.pause();
+    p.video.removeAttribute('src');
+    p.video.load();
+
+    p.label.textContent = item.name;
+    p.video.muted = (state.activeAudioPane !== paneKey);
+    p.video.volume = parseInt(masterVolSlider.value, 10) / 100;
+
+    if (isImgFile(item.name)) {
+      st.activeType = 'img';
+      p.img.src = item.url;
+      p.img.classList.add('active');
+      p.img.onload = () => {
+        const w = p.img.naturalWidth, h = p.img.naturalHeight;
+        if (w && h) {
+          let ratio = w / h;
+          if (paneKey === 'left') ratio = Math.min(ratio, 1);
+          st.ratio = ratio;
+        }
+        p.progressFill.style.width = '0%';
+        p.curTime.textContent = '00:00';
+        p.totTime.textContent = '00:00';
+        fitToStage();
+
+        if (paneKey === 'left') {
+          // Tauri 路径下普通图片按设定时长切换
+          scheduleNextImage(state.imageDuration * 1000);
+        }
+      };
+    } else if (isVidFile(item.name)) {
+      st.activeType = 'video';
+      p.video.src = item.url;
+      p.video.classList.add('active');
+      p.video.onloadedmetadata = () => {
+        const w = p.video.videoWidth, h = p.video.videoHeight;
+        if (w && h) {
+          let ratio = w / h;
+          if (paneKey === 'left') ratio = Math.min(ratio, 1);
+          st.ratio = ratio;
+        }
+        p.totTime.textContent = fmtTime(p.video.duration);
+        fitToStage();
+        p.video.play().catch(()=>{});
+      };
+      p.video.ontimeupdate = () => {
+        if (p.video.duration) {
+          const pct = (p.video.currentTime / p.video.duration) * 100;
+          p.progressFill.style.width = pct + '%';
+          p.curTime.textContent = fmtTime(p.video.currentTime);
+        }
+      };
+      p.video.onended = () => playNextAny(paneKey);
     }
     updatePlayButtonUI(paneKey);
     updateSpeakerUI();
@@ -783,36 +814,37 @@
     }
   }
 
-  function playNext(paneKey) {
+  function playNextAny(paneKey) {
     const st = state[paneKey];
-    if (st.files.length === 0) return;
+    if (!st.files || st.files.length === 0) return;
     st.index = (st.index + 1) % st.files.length;
-    loadFileToPane(paneKey, st.files[st.index], true);
+    const item = st.files[st.index];
+    if (item && item.url) loadTauriItem(paneKey, item);
+    else loadFileToPane(paneKey, item, true);
   }
 
-  function playPrev(paneKey) {
+  function playPrevAny(paneKey) {
     const st = state[paneKey];
-    if (st.files.length === 0) return;
+    if (!st.files || st.files.length === 0) return;
     st.index = (st.index - 1 + st.files.length) % st.files.length;
-    loadFileToPane(paneKey, st.files[st.index], true);
+    const item = st.files[st.index];
+    if (item && item.url) loadTauriItem(paneKey, item);
+    else loadFileToPane(paneKey, item, true);
   }
 
-  // 设置播放列表并开始播放
   function setPlaylist(paneKey, files) {
     if (!files || files.length === 0) return;
-    // 排序：按名称/相对路径，数字自然排序
     files.sort((a, b) => {
       const na = a.relPath || a.name || '';
       const nb = b.relPath || b.name || '';
       return na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' });
     });
     const st = state[paneKey];
-    st.files = files.map(item => item.file || item); // 统一成 File 对象
+    st.files = files.map(item => item.file || item);
     st.index = 0;
     loadFileToPane(paneKey, st.files[0], true);
   }
 
-  // 处理拖拽（浏览器）
   function handleDrop(paneKey, dataTransfer) {
     if (!dataTransfer) return;
     const items = dataTransfer.items;
@@ -820,7 +852,6 @@
       const entries = [];
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        // 兼容较老浏览器：webkitGetAsEntry 不在所有环境
         const entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
         if (entry) entries.push(entry);
       }
@@ -831,14 +862,12 @@
         return;
       }
     }
-    // 回退：普通多文件
     if (dataTransfer.files && dataTransfer.files.length) {
       const files = Array.from(dataTransfer.files).filter(f => isMediaFile(f.name));
       if (files.length) setPlaylist(paneKey, files.map(f => ({ file: f, relPath: f.name })));
     }
   }
 
-  // 处理文件对话框（多选）
   function openFileDialog(paneKey) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -894,6 +923,60 @@
     window.addEventListener('mouseup', () => { dragging = false; });
   }
 
+  // ---------- Tauri 2 拖放 ----------
+  async function initTauriDragDrop() {
+    if (!window.__TAURI__) return;
+    try {
+      const { getCurrentWebview } = window.__TAURI__.webview;
+      await getCurrentWebview().onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'drop') {
+          const paths = payload.paths || [];
+          const pos = payload.position || { x: 0, y: 0 };
+          if (paths.length) {
+            const dpr = window.devicePixelRatio || 1;
+            const x = pos.x / dpr;
+            const leftRect = panes.left.pane.getBoundingClientRect();
+            const target = (x >= leftRect.left && x <= leftRect.right) ? 'left' : 'right';
+            handleTauriDrop(target, paths);
+          }
+        }
+      });
+    } catch (err) {
+      console.warn('Tauri drag drop init failed:', err);
+    }
+  }
+
+  async function handleTauriDrop(paneKey, paths) {
+    try {
+      const { invoke, convertFileSrc } = window.__TAURI__.core;
+      const result = await invoke('scan_media_command', { paths });
+
+      if (!Array.isArray(result) || result.length === 0) {
+        console.warn('scan_media_command returned empty:', result);
+        return;
+      }
+
+      const items = result.map(p => ({
+        url: convertFileSrc(p),
+        name: p.split(/[\\/]/).pop(),
+        path: p,
+        relPath: p
+      }));
+
+      items.sort((a, b) =>
+        a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' })
+      );
+
+      const st = state[paneKey];
+      st.files = items;
+      st.index = 0;
+      loadTauriItem(paneKey, items[0]);
+    } catch (err) {
+      console.error('Tauri scan_media_command failed:', err);
+    }
+  }
+
   // ---------- 事件绑定 ----------
   ['left','right'].forEach(key => {
     const p = panes[key];
@@ -923,8 +1006,8 @@
 
     p.btnPlay.addEventListener('click', (e) => { e.stopPropagation(); togglePlay(key); });
     p.btnStop.addEventListener('click', (e) => { e.stopPropagation(); stopPlay(key); });
-    p.btnPrev.addEventListener('click', (e) => { e.stopPropagation(); playPrev(key); });
-    p.btnNext.addEventListener('click', (e) => { e.stopPropagation(); playNext(key); });
+    p.btnPrev.addEventListener('click', (e) => { e.stopPropagation(); playPrevAny(key); });
+    p.btnNext.addEventListener('click', (e) => { e.stopPropagation(); playNextAny(key); });
     p.btnSpeaker.addEventListener('click', (e) => {
       e.stopPropagation();
       if (state.activeAudioPane !== key) {
@@ -947,173 +1030,6 @@
     v.addEventListener('pause', () => updatePlayButtonUI(key));
   });
 
-  // ---------- Tauri 环境：拖拽真实路径（可选启用） ----------
-  // 如果未来编译成 Tauri 并且后端提供 scan_folder 命令，会把路径列表交给后端扫描；
-  // 当前浏览器环境不执行这段，只在检测到 __TAURI__ 时才尝试。
-  async function tryTauriScan(paths) {
-    if (!window.__TAURI__) return null;
-    try {
-      const { invoke } = window.__TAURI__;
-      const result = await invoke('scan_media', { paths });
-      if (Array.isArray(result) && result.length) return result;
-    } catch (_) {}
-    return null;
-  }
-
-    // ============================================================
-  // Tauri 2 系统拖放处理
-  // ============================================================
-  async function initTauriDragDrop() {
-    if (!window.__TAURI__) return;
-    try {
-      const { getCurrentWebview } = window.__TAURI__.webview;
-      await getCurrentWebview().onDragDropEvent((event) => {
-        const payload = event.payload;
-        if (payload.type === 'drop') {
-          const paths = payload.paths || [];
-          const pos = payload.position || { x: 0, y: 0 };
-          if (paths.length) {
-            const dpr = window.devicePixelRatio || 1;
-            const x = pos.x / dpr;
-            const leftRect = panes.left.pane.getBoundingClientRect();
-            const target = (x >= leftRect.left && x <= leftRect.right) ? 'left' : 'right';
-            handleTauriDrop(target, paths);
-          }
-        }
-      });
-    } catch (err) {
-      console.warn('Tauri drag drop init failed:', err);
-    }
-  }
-
-  async function handleTauriDrop(paneKey, paths) {
-    try {
-      const { invoke, convertFileSrc } = window.__TAURI__.core;
-      const result = await invoke('scan_media', { paths });
-
-      if (!Array.isArray(result) || result.length === 0) {
-        console.warn('scan_media returned empty:', result);
-        return;
-      }
-
-      const items = result.map(p => ({
-        url: convertFileSrc(p),
-        name: p.split(/[\\/]/).pop(),
-        path: p,
-        relPath: p
-      }));
-
-      items.sort((a, b) =>
-        a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' })
-      );
-
-      const st = state[paneKey];
-      st.files = items;
-      st.index = 0;
-      loadTauriItem(paneKey, items[0]);
-    } catch (err) {
-      console.error('Tauri scan_media failed:', err);
-    }
-  }
-
-  // Tauri 路径播放（使用 convertFileSrc 得到的 URL）
-  function loadTauriItem(paneKey, item) {
-    const p = panes[paneKey];
-    const st = state[paneKey];
-
-    clearImageTimer();
-    if (st.currentUrl && st.currentUrl.startsWith('blob:')) URL.revokeObjectURL(st.currentUrl);
-    st.currentUrl = item.url;
-
-    p.img.classList.remove('active');
-    p.video.classList.remove('active');
-    p.img.onload = null;
-    p.video.onloadedmetadata = null;
-    p.video.ontimeupdate = null;
-    p.video.onended = null;
-    p.video.pause();
-    p.video.removeAttribute('src');
-    p.video.load();
-
-    p.label.textContent = item.name;
-    p.video.muted = (state.activeAudioPane !== paneKey);
-    p.video.volume = parseInt(masterVolSlider.value, 10) / 100;
-
-    if (isImgFile(item.name)) {
-      st.activeType = 'img';
-      p.img.src = item.url;
-      p.img.classList.add('active');
-      p.img.onload = () => {
-        const w = p.img.naturalWidth, h = p.img.naturalHeight;
-        if (w && h) {
-          let ratio = w / h;
-          if (paneKey === 'left') ratio = Math.min(ratio, 1);
-          st.ratio = ratio;
-        }
-        p.progressFill.style.width = '0%';
-        p.curTime.textContent = '00:00';
-        p.totTime.textContent = '00:00';
-        fitToStage();
-
-        if (paneKey === 'left') {
-          // Tauri 路径下先用设定时长定时切换（普通图片）；GIF 按固定时长先跑通
-          scheduleNextImage(state.imageDuration * 1000);
-        }
-      };
-    } else if (isVidFile(item.name)) {
-      st.activeType = 'video';
-      p.video.src = item.url;
-      p.video.classList.add('active');
-      p.video.onloadedmetadata = () => {
-        const w = p.video.videoWidth, h = p.video.videoHeight;
-        if (w && h) {
-          let ratio = w / h;
-          if (paneKey === 'left') ratio = Math.min(ratio, 1);
-          st.ratio = ratio;
-        }
-        p.totTime.textContent = fmtTime(p.video.duration);
-        fitToStage();
-        p.video.play().catch(()=>{});
-      };
-      p.video.ontimeupdate = () => {
-        if (p.video.duration) {
-          const pct = (p.video.currentTime / p.video.duration) * 100;
-          p.progressFill.style.width = pct + '%';
-          p.curTime.textContent = fmtTime(p.video.currentTime);
-        }
-      };
-      p.video.onended = () => {
-        const s = state[paneKey];
-        if (s.files.length === 0) return;
-        s.index = (s.index + 1) % s.files.length;
-        const next = s.files[s.index];
-        if (next && next.url) loadTauriItem(paneKey, next);
-        else loadFileToPane(paneKey, next, true);
-      };
-    }
-    updatePlayButtonUI(paneKey);
-    updateSpeakerUI();
-  }
-
-  // 让“上一个/下一个”按钮也能处理 Tauri 的路径项
-  function playNextAny(paneKey) {
-    const st = state[paneKey];
-    if (!st.files || st.files.length === 0) return;
-    st.index = (st.index + 1) % st.files.length;
-    const item = st.files[st.index];
-    if (item && item.url) loadTauriItem(paneKey, item);
-    else loadFileToPane(paneKey, item, true);
-  }
-
-  function playPrevAny(paneKey) {
-    const st = state[paneKey];
-    if (!st.files || st.files.length === 0) return;
-    st.index = (st.index - 1 + st.files.length) % st.files.length;
-    const item = st.files[st.index];
-    if (item && item.url) loadTauriItem(paneKey, item);
-    else loadFileToPane(paneKey, item, true);
-  }
-
   // 初始化
   fitToStage();
   initDefaultAudio();
@@ -1124,6 +1040,9 @@
   panes.left.label.textContent = '拖入图片/视频/文件夹';
   panes.right.label.textContent = '拖入视频/文件夹';
 
-  // 注册 Tauri 拖放（浏览器下自动跳过）
+  // 注册 Tauri 拖放
   initTauriDragDrop();
 })();
+</script>
+</body>
+</html>
