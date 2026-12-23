@@ -1,4 +1,4 @@
-name: Build Player Debug
+name: Build Player
 
 on:
   push:
@@ -53,43 +53,21 @@ jobs:
               }
           }
 
-          fn collect_direct_media(dir: &Path, out: &mut Vec<PathBuf>) {
+          fn collect_recursive(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
               if let Ok(entries) = std::fs::read_dir(dir) {
-                  let mut files: Vec<PathBuf> = entries
+                  let mut items: Vec<PathBuf> = entries
                       .filter_map(|e| e.ok().map(|x| x.path()))
-                      .filter(|p| p.is_file() && is_media_file(p))
                       .collect();
-                  files.sort();
-                  out.extend(files);
-              }
-          }
-
-          fn collect_subdirs(dir: &Path) -> Vec<PathBuf> {
-              if let Ok(entries) = std::fs::read_dir(dir) {
-                  let mut dirs: Vec<PathBuf> = entries
-                      .filter_map(|e| e.ok().map(|x| x.path()))
-                      .filter(|p| p.is_dir())
-                      .collect();
-                  dirs.sort();
-                  dirs
-              } else {
-                  Vec::new()
-              }
-          }
-
-          fn collect_recursive_in_order(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
-              // 先当前目录文件
-              let mut direct = Vec::new();
-              collect_direct_media(dir, &mut direct);
-              for f in direct {
-                  if seen.insert(f.clone()) {
-                      out.push(f);
+                  items.sort();
+                  for path in items {
+                      if path.is_dir() {
+                          collect_recursive(&path, out, seen);
+                      } else if path.is_file() && is_media_file(&path) {
+                          if seen.insert(path.clone()) {
+                              out.push(path);
+                          }
+                      }
                   }
-              }
-              // 再按名称排序子目录，递归
-              let subdirs = collect_subdirs(dir);
-              for sub in subdirs {
-                  collect_recursive_in_order(&sub, out, seen);
               }
           }
 
@@ -97,58 +75,28 @@ jobs:
               let mut out: Vec<PathBuf> = Vec::new();
               let mut seen: HashSet<PathBuf> = HashSet::new();
 
-              // 记录用户拖入的原始路径
-              let mut primary_path: Option<PathBuf> = None;
-              for p in &paths {
-                  let pb = PathBuf::from(p);
-                  if primary_path.is_none() {
-                      primary_path = Some(pb.clone());
-                  }
-              }
+              // 优先把拖入的 primary 文件加入
               if let Some(ref pstr) = primary {
                   let pp = PathBuf::from(pstr);
-                  if pp.exists() {
-                      primary_path = Some(pp);
-                  }
-              }
-
-              // 1. 优先加入拖入的 primary 文件
-              if let Some(ref pp) = primary_path {
-                  if pp.is_file() && is_media_file(pp) {
+                  if pp.is_file() && is_media_file(&pp) {
                       if seen.insert(pp.clone()) {
                           out.push(pp.clone());
                       }
                   }
               }
 
-              // 2. 处理拖入的路径
+              // 对每个拖入路径：目录则递归，文件则取其父目录递归
               for p in &paths {
                   let path = Path::new(p);
                   if path.is_dir() {
-                      // 拖入的是目录：从该目录开始按规则递归
-                      collect_recursive_in_order(path, &mut out, &mut seen);
+                      collect_recursive(path, &mut out, &mut seen);
                   } else if path.is_file() {
-                      // 拖入的是文件：以它所在目录为根
                       if let Some(parent) = path.parent() {
-                          // 同目录文件按名称排序
-                          let mut direct = Vec::new();
-                          collect_direct_media(parent, &mut direct);
-                          for f in direct {
-                              if seen.insert(f.clone()) {
-                                  out.push(f);
-                              }
-                          }
-                          // 子目录递归
-                          let subdirs = collect_subdirs(parent);
-                          for sub in subdirs {
-                              collect_recursive_in_order(&sub, &mut out, &mut seen);
-                          }
+                          collect_recursive(parent, &mut out, &mut seen);
                       }
                   }
               }
 
-              // 3. 兜底：如果 primary 文件所在目录和上面重复扫描没关系；排序后返回字符串
-              // 注意：不在这里整体排序，否则会破坏“primary 优先、同级、子目录”顺序
               out.into_iter()
                   .filter_map(|p| p.to_str().map(|s| s.to_string()))
                   .collect()
@@ -193,6 +141,22 @@ jobs:
           '@
           $cap | Set-Content -Path "src-tauri/capabilities/default.json" -Encoding UTF8
 
+      - name: Patch Cargo for devtools
+        shell: pwsh
+        run: |
+          $cargoPath = "src-tauri/Cargo.toml"
+          $content = Get-Content $cargoPath -Raw
+          # 在 [dependencies] 下添加 tauri devtools feature（若已有 tauri 行则替换）
+          if ($content -match 'tauri\s*=\s*\{[^}]*\}') {
+            $content = $content -replace 'tauri\s*=\s*\{([^}]*)\}', 'tauri = { $1, features = ["devtools"] }'
+          } elseif ($content -match '(?m)^tauri\s*=\s*".*"$') {
+            $content = $content -replace '(?m)^tauri\s*=\s*".*"$', 'tauri = { version = "2", features = ["devtools"] }'
+          } else {
+            # 如果没有 tauri 依赖行，追加
+            $content = $content -replace '\[dependencies\]', "[dependencies]`ntauri = { version = `"2`", features = [`"devtools`"] }"
+          }
+          $content | Set-Content $cargoPath -Encoding UTF8
+
       - name: Patch Tauri Config
         shell: pwsh
         run: |
@@ -234,23 +198,23 @@ jobs:
 
           $json | ConvertTo-Json -Depth 20 | Set-Content $path -Encoding UTF8
 
-      - name: Build Tauri (Debug)
-        run: npx tauri build --debug
+      - name: Build Tauri (Release with devtools)
+        run: npx tauri build
         env:
           TAURI_PRIVATE_KEY: ""
           TAURI_KEY_PASSWORD: ""
 
-      - name: Collect debug exe
+      - name: Collect portable exe
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Path "src-tauri/target/debug" -Filter "*.exe" | Where-Object { $_.Name -notlike "*setup*" -and $_.Name -notlike "*bundle*" } | Select-Object -First 1
-          if (-not $exe) { throw "未找到 debug exe" }
+          $exe = Get-ChildItem -Path "src-tauri/target/release" -Filter "*.exe" | Where-Object { $_.Name -notlike "*setup*" -and $_.Name -notlike "*bundle*" } | Select-Object -First 1
+          if (-not $exe) { throw "未找到 exe" }
           New-Item -ItemType Directory -Force -Path artifact | Out-Null
-          Copy-Item $exe.FullName artifact/ClickTrainer-Debug.exe
-          Write-Host "已收集: $($exe.Name) -> artifact/ClickTrainer-Debug.exe"
+          Copy-Item $exe.FullName artifact/ClickTrainer.exe
+          Write-Host "已收集: $($exe.Name) -> artifact/ClickTrainer.exe"
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClickTrainer-Debug
-          path: artifact/ClickTrainer-Debug.exe
+          name: ClickTrainer-Portable
+          path: artifact/ClickTrainer.exe
