@@ -326,8 +326,8 @@
   };
 
   const state = {
-    left:  { files: [], index: -1, currentUrl: null, activeType: null, ratio: 9/16 },
-    right: { files: [], index: -1, currentUrl: null, activeType: null, ratio: 16/9 },
+    left:  { files: [], index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true },
+    right: { files: [], index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true },
     activeAudioPane: 'right',
     lockedHeight: null,
     imageTimer: null,
@@ -400,7 +400,7 @@
   });
   ro.observe(root);
 
-  // ---------- 音频互斥 ----------
+  // ---------- 音频互斥（不影响播放调度） ----------
   function setActiveAudio(paneKey) {
     state.activeAudioPane = paneKey;
     ['left','right'].forEach(k => {
@@ -456,24 +456,39 @@
       const f = state.left.files[state.left.index];
       if (f && !isGifFile(f.name || '')) {
         clearImageTimer();
-        scheduleNextImage(state.imageDuration * 1000);
+        scheduleNextImage('left', state.imageDuration * 1000);
       }
     }
   });
 
-  // ---------- 定时器会话 ----------
+  // ---------- 定时器（分左右窗口独立会话） ----------
+  const timerSessions = { left: 0, right: 0 };
+
+  function clearImageTimerFor(paneKey) {
+    if (paneKey === 'left' && state.imageTimer) {
+      clearTimeout(state.imageTimer);
+      state.imageTimer = null;
+    }
+    timerSessions[paneKey]++;
+  }
+
+  // 兼容旧调用：默认清左侧
   function clearImageTimer() {
-    if (state.imageTimer) { clearTimeout(state.imageTimer); state.imageTimer = null; }
+    clearImageTimerFor('left');
+    clearImageTimerFor('right');
     state.sessionId++;
   }
 
-  function scheduleNextImage(ms) {
-    clearImageTimer();
-    const session = state.sessionId;
+  function scheduleNextImage(paneKey, ms) {
+    if (paneKey !== 'left') return; // 定时图片切换仅用于左侧
+    clearImageTimerFor('left');
+    const session = timerSessions.left;
     state.imageTimer = setTimeout(() => {
-      if (session !== state.sessionId) return;
+      if (session !== timerSessions.left) return;
       state.imageTimer = null;
-      playNextAny('left');
+      if (state.left.autoPlay) {
+        playNextAny('left');
+      }
     }, ms);
   }
 
@@ -551,41 +566,41 @@
 
   // ---------- 左侧图片 / GIF 调度 ----------
   function scheduleLeftImageOrGif(file, url, imgEl, durationMs) {
-    clearImageTimer();
-    const session = state.sessionId;
+    clearImageTimerFor('left');
+    const session = timerSessions.left;
 
     if (!isGifFile(file.name)) {
-      scheduleNextImage(durationMs);
+      scheduleNextImage('left', durationMs);
       return;
     }
 
     imgEl.onload = null;
 
     file.arrayBuffer().then(buf => {
-      if (session !== state.sessionId) return;
+      if (session !== timerSessions.left) return;
       const gifMs = parseGifDuration(buf);
 
       if (!gifMs || gifMs <= 0) {
-        scheduleNextImage(durationMs);
+        scheduleNextImage('left', durationMs);
         return;
       }
 
       if (gifMs >= durationMs) {
         state.imageTimer = setTimeout(() => {
-          if (session !== state.sessionId) return;
+          if (session !== timerSessions.left) return;
           state.imageTimer = null;
-          playNextAny('left');
+          if (state.left.autoPlay) playNextAny('left');
         }, gifMs);
         return;
       }
 
       let elapsed = 0;
       const tick = () => {
-        if (session !== state.sessionId) return;
+        if (session !== timerSessions.left) return;
         elapsed += gifMs;
         if (elapsed >= durationMs) {
           state.imageTimer = null;
-          playNextAny('left');
+          if (state.left.autoPlay) playNextAny('left');
           return;
         }
         imgEl.src = '';
@@ -595,8 +610,8 @@
       };
       state.imageTimer = setTimeout(tick, gifMs);
     }).catch(() => {
-      if (session !== state.sessionId) return;
-      scheduleNextImage(durationMs);
+      if (session !== timerSessions.left) return;
+      scheduleNextImage('left', durationMs);
     });
   }
 
@@ -649,7 +664,7 @@
     const p = panes[paneKey];
     const st = state[paneKey];
 
-    clearImageTimer();
+    clearImageTimerFor(paneKey);
     if (st.currentUrl && st.currentUrl.startsWith('blob:')) URL.revokeObjectURL(st.currentUrl);
     const url = URL.createObjectURL(file);
     st.currentUrl = url;
@@ -711,7 +726,9 @@
           p.curTime.textContent = fmtTime(p.video.currentTime);
         }
       };
-      p.video.onended = () => playNextAny(paneKey);
+      p.video.onended = () => {
+        if (state[paneKey].autoPlay) playNextAny(paneKey);
+      };
     }
     updatePlayButtonUI(paneKey);
     updateSpeakerUI();
@@ -722,7 +739,7 @@
     const p = panes[paneKey];
     const st = state[paneKey];
 
-    clearImageTimer();
+    clearImageTimerFor(paneKey);
     if (st.currentUrl && st.currentUrl.startsWith('blob:')) URL.revokeObjectURL(st.currentUrl);
     st.currentUrl = item.url;
 
@@ -757,7 +774,7 @@
         fitToStage();
 
         if (paneKey === 'left') {
-          scheduleNextImage(state.imageDuration * 1000);
+          scheduleNextImage('left', state.imageDuration * 1000);
         }
       };
     } else if (isVidFile(item.name)) {
@@ -782,7 +799,9 @@
           p.curTime.textContent = fmtTime(p.video.currentTime);
         }
       };
-      p.video.onended = () => playNextAny(paneKey);
+      p.video.onended = () => {
+        if (state[paneKey].autoPlay) playNextAny(paneKey);
+      };
     }
     updatePlayButtonUI(paneKey);
     updateSpeakerUI();
@@ -798,25 +817,32 @@
   function togglePlay(paneKey) {
     const p = panes[paneKey];
     if (state[paneKey].activeType === 'video') {
-      if (p.video.paused) p.video.play().catch(()=>{});
-      else p.video.pause();
+      if (p.video.paused) {
+        state[paneKey].autoPlay = true;
+        p.video.play().catch(()=>{});
+      } else {
+        p.video.pause();
+      }
       updatePlayButtonUI(paneKey);
     }
   }
 
   function stopPlay(paneKey) {
     const p = panes[paneKey];
+    state[paneKey].autoPlay = false;
+    clearImageTimerFor(paneKey);
     if (state[paneKey].activeType === 'video') {
       p.video.pause();
       p.video.currentTime = 0;
-      updatePlayButtonUI(paneKey);
     }
+    updatePlayButtonUI(paneKey);
   }
 
   function playNextAny(paneKey) {
     const st = state[paneKey];
     if (!st.files || st.files.length === 0) return;
     st.index = (st.index + 1) % st.files.length;
+    st.autoPlay = true;
     const item = st.files[st.index];
     if (item && item.url) loadTauriItem(paneKey, item);
     else loadFileToPane(paneKey, item, true);
@@ -826,27 +852,38 @@
     const st = state[paneKey];
     if (!st.files || st.files.length === 0) return;
     st.index = (st.index - 1 + st.files.length) % st.files.length;
+    st.autoPlay = true;
     const item = st.files[st.index];
     if (item && item.url) loadTauriItem(paneKey, item);
     else loadFileToPane(paneKey, item, true);
   }
 
-  function setPlaylist(paneKey, files) {
+  // 通用播放列表设置：保持用户拖入文件优先，其后同级按名，再递归子目录，最后循环
+  function setPlaylist(paneKey, files, primaryName) {
     if (!files || files.length === 0) return;
-    files.sort((a, b) => {
-      const na = a.relPath || a.name || '';
-      const nb = b.relPath || b.name || '';
-      return na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' });
-    });
     const st = state[paneKey];
     st.files = files.map(item => item.file || item);
+    st.files.sort((a, b) => {
+      const na = (a.name || '');
+      const nb = (b.name || '');
+      return na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' });
+    });
+
+    if (primaryName) {
+      const idx = st.files.findIndex(f => (f.name || f.path) === primaryName || (f.name || '').endsWith(primaryName));
+      if (idx > 0) {
+        const [primary] = st.files.splice(idx, 1);
+        st.files.unshift(primary);
+      }
+    }
+
     st.index = 0;
+    st.autoPlay = true;
     loadFileToPane(paneKey, st.files[0], true);
   }
 
   function handleDrop(paneKey, dataTransfer) {
     if (!dataTransfer) return;
-    console.log('[HTML5 drop]', paneKey, 'files:', dataTransfer.files && dataTransfer.files.length);
     const items = dataTransfer.items;
     if (items && items.length) {
       const entries = [];
@@ -864,7 +901,9 @@
     }
     if (dataTransfer.files && dataTransfer.files.length) {
       const files = Array.from(dataTransfer.files).filter(f => isMediaFile(f.name));
-      if (files.length) setPlaylist(paneKey, files.map(f => ({ file: f, relPath: f.name })));
+      if (files.length) {
+        setPlaylist(paneKey, files.map(f => ({ file: f, relPath: f.name })), files[0].name);
+      }
     }
   }
 
@@ -878,7 +917,7 @@
         const files = Array.from(input.files)
           .filter(f => isMediaFile(f.name))
           .map(f => ({ file: f, relPath: f.name }));
-        if (files.length) setPlaylist(paneKey, files);
+        if (files.length) setPlaylist(paneKey, files, input.files[0].name);
       }
     };
     input.click();
@@ -925,17 +964,14 @@
 
   // ---------- Tauri 2 拖放 ----------
   async function initTauriDragDrop() {
-    console.log('[Tauri check] __TAURI__ =', !!window.__TAURI__);
     if (!window.__TAURI__) return;
     try {
       const { getCurrentWebview } = window.__TAURI__.webview;
       await getCurrentWebview().onDragDropEvent((event) => {
-        console.log('[Tauri drag event]', event);
         const payload = event.payload;
         if (payload.type === 'drop') {
           const paths = payload.paths || [];
           const pos = payload.position || { x: 0, y: 0 };
-          console.log('[Tauri drop] paths:', paths, 'pos:', pos);
           if (paths.length) {
             const dpr = window.devicePixelRatio || 1;
             const x = pos.x / dpr;
@@ -945,23 +981,18 @@
           }
         }
       });
-      console.log('[Tauri drag] onDragDropEvent registered');
     } catch (err) {
-      console.warn('[Tauri drag drop init failed]', err);
+      console.warn('Tauri drag drop init failed:', err);
     }
   }
 
   async function handleTauriDrop(paneKey, paths) {
     try {
       const { invoke, convertFileSrc } = window.__TAURI__.core;
-      console.log('[Tauri invoke] scan_media_command with', paths);
-      const result = await invoke('scan_media_command', { paths });
-      console.log('[Tauri scan_media result]', result);
-
-      if (!Array.isArray(result) || result.length === 0) {
-        console.warn('scan_media_command returned empty:', result);
-        return;
-      }
+      const droppedFirst = paths[0] || '';
+      // 后端会优先把拖入的文件放第一位，再同级排序、子目录递归
+      const result = await invoke('scan_media_command', { paths, primary: droppedFirst });
+      if (!Array.isArray(result) || result.length === 0) return;
 
       const items = result.map(p => ({
         url: convertFileSrc(p),
@@ -970,16 +1001,13 @@
         relPath: p
       }));
 
-      items.sort((a, b) =>
-        a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' })
-      );
-
       const st = state[paneKey];
       st.files = items;
       st.index = 0;
+      st.autoPlay = true;
       loadTauriItem(paneKey, items[0]);
     } catch (err) {
-      console.error('[Tauri scan_media_command failed]', err);
+      console.error('Tauri scan_media_command failed:', err);
     }
   }
 
@@ -1046,7 +1074,6 @@
   panes.left.label.textContent = '拖入图片/视频/文件夹';
   panes.right.label.textContent = '拖入视频/文件夹';
 
-  // 注册 Tauri 拖放
   initTauriDragDrop();
 })();
 </script>
