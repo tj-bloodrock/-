@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>双栏媒体播放器</title>
+<title>双窗口播放器</title>
 <style>
   * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
   html, body {
@@ -14,11 +14,12 @@
     overflow: hidden;
   }
 
+  /* 关键：去掉居中留空，直接贴满窗口内容区 */
   .stage {
-    width: 100vw;
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: center;
     background: #000;
     overflow: hidden;
@@ -30,8 +31,8 @@
     background: #000;
     overflow: hidden;
     position: relative;
-    box-shadow: 0 20px 60px rgba(0,0,0,.8);
-    transition: width 0.12s ease, height 0.12s ease;
+    width: 100%;
+    height: 100%;
   }
 
   .pane {
@@ -43,7 +44,6 @@
     justify-content: center;
     overflow: hidden;
     flex-shrink: 0;
-    transition: width 0.12s ease;
   }
 
   #leftPane { border-right: 1px solid #1e2430; }
@@ -327,9 +327,8 @@
 
   const state = {
     left:  { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true },
-    right: { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true },
+    right: { files: [], index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true },
     activeAudioPane: 'right',
-    lockedHeight: null,
     imageTimer: null,
     imageDuration: 3,
     timerSessions: { left: 0, right: 0 }
@@ -354,7 +353,6 @@
     return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
   }
 
-  // ---------- 洗牌（Fisher-Yates） ----------
   function shuffle(arr) {
     const a = arr.slice();
     for (let i = a.length - 1; i > 0; i--) {
@@ -364,44 +362,48 @@
     return a;
   }
 
-  // ---------- 严格贴合当前右侧内容比例 ----------
+  // ---------- 布局：直接铺满窗口内容区，左右按右内容比例分配，不再居中留黑 ----------
   function getRatios() {
     const rRatio = state.right.ratio || 16 / 9;
     const lRatio = Math.min(state.left.ratio || 9 / 16, 1);
     return { rRatio, lRatio, totalRatio: rRatio + lRatio };
   }
 
-  function applySize(H) {
-    const stageW = stage.clientWidth;
-    const stageH = stage.clientHeight;
-    const { rRatio, lRatio, totalRatio } = getRatios();
+  // 由 Tauri 调整外窗口时，这里根据当前窗口内容宽高重新分配左右宽度；高度始终填满
+  function layoutPanes() {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    root.style.width = W + 'px';
+    root.style.height = H + 'px';
 
-    const maxHByWidth = stageW / totalRatio;
-    const finalH = Math.min(H, stageH, maxHByWidth);
-    const finalW = finalH * totalRatio;
-
-    root.style.width = Math.round(finalW) + 'px';
-    root.style.height = Math.round(finalH) + 'px';
-
-    panes.right.pane.style.width = Math.round(finalH * rRatio) + 'px';
-    panes.left.pane.style.width  = Math.round(finalH * lRatio) + 'px';
-
-    state.lockedHeight = finalH;
+    const { rRatio, lRatio } = getRatios();
+    // 总比例 = rRatio + lRatio，但窗口可能不是这个比例（用户拖动后），
+    // 要求：高度始终填满；宽度按比例分配，若总宽不等于 W，则按比例缩放，保持左/右宽度比 = lRatio : rRatio。
+    const total = rRatio + lRatio;
+    const leftW = Math.round(W * (lRatio / total));
+    const rightW = W - leftW;
+    panes.left.pane.style.width = leftW + 'px';
+    panes.right.pane.style.width = rightW + 'px';
   }
 
-  // 内容比例变化后：严格把总窗口调整到该比例可容纳的最大尺寸
-  function fitToStage() {
-    const stageW = stage.clientWidth;
-    const stageH = stage.clientHeight;
-    const { totalRatio } = getRatios();
-    let H = stageH;
-    if (stageW / stageH < totalRatio) H = stageW / totalRatio;
-    applySize(H);
+  window.addEventListener('resize', layoutPanes);
+
+  // Tauri 窗口尺寸同步：让外窗口按内容比例变化
+  async function resizeTauriWindowToContent() {
+    if (!window.__TAURI__ || !window.__TAURI__.window) return;
+    try {
+      const { getCurrentWindow } = window.__TAURI__.window;
+      const win = getCurrentWindow();
+      const { rRatio, lRatio } = getRatios();
+      const totalRatio = rRatio + lRatio;
+      // 使用当前窗口高度，计算宽度，使外窗口宽高比 = totalRatio
+      // 但用户拖拽时，我们优先跟随右侧视频比例；这里在内容比例变化时调整窗口尺寸。
+      const inner = await win.innerSize();
+      const h = inner.height;
+      const w = Math.round(h * totalRatio);
+      await win.setSize({ type: 'Physical', width: w, height: h });
+    } catch (_) {}
   }
-
-  window.addEventListener('resize', fitToStage);
-
-  // 不再用 ResizeObserver 强迫校正，避免用户拖拽窗口时被拉回；只响应内容比例变化
 
   // ---------- 音频互斥 ----------
   function setActiveAudio(paneKey) {
@@ -480,7 +482,7 @@
     state.imageTimer = setTimeout(() => {
       if (session !== state.timerSessions.left) return;
       state.imageTimer = null;
-      if (state.left.autoPlay) playNextAny('left');
+      if (state.left.autoPlay) playNextLeftRandom();
     }, ms);
   }
 
@@ -581,7 +583,7 @@
         state.imageTimer = setTimeout(() => {
           if (session !== state.timerSessions.left) return;
           state.imageTimer = null;
-          if (state.left.autoPlay) playNextAny('left');
+          if (state.left.autoPlay) playNextLeftRandom();
         }, gifMs);
         return;
       }
@@ -592,7 +594,7 @@
         elapsed += gifMs;
         if (elapsed >= durationMs) {
           state.imageTimer = null;
-          if (state.left.autoPlay) playNextAny('left');
+          if (state.left.autoPlay) playNextLeftRandom();
           return;
         }
         imgEl.src = '';
@@ -684,7 +686,8 @@
         p.progressFill.style.width = '0%';
         p.curTime.textContent = '00:00';
         p.totTime.textContent = '00:00';
-        fitToStage();
+        layoutPanes();
+        resizeTauriWindowToContent();
 
         if (paneKey === 'left') {
           scheduleLeftImageOrGif(file, url, p.img, state.imageDuration * 1000);
@@ -702,7 +705,8 @@
           st.ratio = ratio;
         }
         p.totTime.textContent = fmtTime(p.video.duration);
-        fitToStage();
+        layoutPanes();
+        resizeTauriWindowToContent();
         if (shouldPlay) p.video.play().catch(()=>{});
       };
       p.video.ontimeupdate = () => {
@@ -757,7 +761,8 @@
         p.progressFill.style.width = '0%';
         p.curTime.textContent = '00:00';
         p.totTime.textContent = '00:00';
-        fitToStage();
+        layoutPanes();
+        resizeTauriWindowToContent();
 
         if (paneKey === 'left') {
           scheduleNextImage('left', state.imageDuration * 1000);
@@ -775,7 +780,8 @@
           st.ratio = ratio;
         }
         p.totTime.textContent = fmtTime(p.video.duration);
-        fitToStage();
+        layoutPanes();
+        resizeTauriWindowToContent();
         p.video.play().catch(()=>{});
       };
       p.video.ontimeupdate = () => {
@@ -824,21 +830,17 @@
     updatePlayButtonUI(paneKey);
   }
 
-  // ---------- 随机不重复播放顺序 ----------
-  function playNextAny(paneKey) {
-    const st = state[paneKey];
+  // ---------- 左侧随机不重复播放 ----------
+  function playNextLeftRandom() {
+    const st = state.left;
     if (!st.files || st.files.length === 0) return;
 
-    // 标记当前已播
     const current = st.files[st.index];
     if (current) st.played.add(current);
 
-    // 找未播过的
     let candidates = st.files.filter(f => !st.played.has(f));
     if (candidates.length === 0) {
-      // 一轮播完，重置已播集合（保留当前正在播的会被重新排进？我们重新洗牌全部文件，但避免立刻重复当前）
       st.played.clear();
-      // 如果文件数>1，排除当前文件后洗牌
       candidates = st.files.filter(f => f !== current);
       if (candidates.length === 0) candidates = st.files.slice();
     }
@@ -847,8 +849,24 @@
     st.index = st.files.indexOf(next);
     st.autoPlay = true;
 
-    if (next && next.url) loadTauriItem(paneKey, next);
-    else loadFileToPane(paneKey, next, true);
+    if (next && next.url) loadTauriItem('left', next);
+    else loadFileToPane('left', next, true);
+  }
+
+  // ---------- 右侧顺序播放 ----------
+  function playNextRightSequential() {
+    const st = state.right;
+    if (!st.files || st.files.length === 0) return;
+    st.index = (st.index + 1) % st.files.length;
+    st.autoPlay = true;
+    const item = st.files[st.index];
+    if (item && item.url) loadTauriItem('right', item);
+    else loadFileToPane('right', item, true);
+  }
+
+  function playNextAny(paneKey) {
+    if (paneKey === 'left') playNextLeftRandom();
+    else playNextRightSequential();
   }
 
   function playPrevAny(paneKey) {
@@ -862,10 +880,11 @@
   }
 
   // ---------- 设置播放列表 ----------
+  // 左侧：primary 优先，其余随机
+  // 右侧：primary 优先，其余保持传入顺序（后端已按 同级名→子目录 递归排好）
   function setPlaylist(paneKey, files, primaryName) {
     if (!files || files.length === 0) return;
 
-    // 统一成对象列表，保留相对路径/名称
     let items = files.map(item => {
       if (item.file) {
         return { file: item.file, name: item.file.name, relPath: item.relPath || item.file.name };
@@ -873,30 +892,30 @@
       return item;
     });
 
-    // 若指定了 primaryName，把它移到第一个，其余洗牌
     let primary = null;
     if (primaryName) {
-      const idx = items.findIndex(it => (it.name || it.relPath) === primaryName ||
+      const idx = items.findIndex(it =>
+        (it.name || it.relPath) === primaryName ||
         (it.relPath || '').endsWith('/' + primaryName) ||
-        (it.relPath || '').endsWith('\\' + primaryName));
-      if (idx >= 0) {
-        primary = items.splice(idx, 1)[0];
-      }
+        (it.relPath || '').endsWith('\\' + primaryName)
+      );
+      if (idx >= 0) primary = items.splice(idx, 1)[0];
     }
 
-    const rest = shuffle(items);
-    const ordered = primary ? [primary, ...rest] : rest;
+    let ordered;
+    if (paneKey === 'left') {
+      ordered = primary ? [primary, ...shuffle(items)] : shuffle(items);
+    } else {
+      ordered = primary ? [primary, ...items] : items;
+    }
 
     const st = state[paneKey];
     st.files = ordered;
     st.index = 0;
     st.played = new Set();
     st.autoPlay = true;
-    if (ordered[0] && ordered[0].file) {
-      loadFileToPane(paneKey, ordered[0].file, true);
-    } else {
-      loadTauriItem(paneKey, ordered[0]);
-    }
+    if (ordered[0] && ordered[0].file) loadFileToPane(paneKey, ordered[0].file, true);
+    else loadTauriItem(paneKey, ordered[0]);
   }
 
   function handleDrop(paneKey, dataTransfer) {
@@ -911,7 +930,11 @@
       }
       if (entries.length) {
         flattenEntries(entries, '').then(list => {
-          if (list.length) setPlaylist(paneKey, list, list[0]?.file?.name);
+          if (list.length) {
+            // 浏览器拖拽时按相对路径自然排序
+            list.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' }));
+            setPlaylist(paneKey, list, list[0]?.file?.name);
+          }
         });
         return;
       }
@@ -919,6 +942,7 @@
     if (dataTransfer.files && dataTransfer.files.length) {
       const files = Array.from(dataTransfer.files).filter(f => isMediaFile(f.name));
       if (files.length) {
+        files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
         setPlaylist(paneKey, files.map(f => ({ file: f, relPath: f.name })), files[0].name);
       }
     }
@@ -933,6 +957,7 @@
       if (input.files && input.files.length) {
         const files = Array.from(input.files)
           .filter(f => isMediaFile(f.name))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
           .map(f => ({ file: f, relPath: f.name }));
         if (files.length) setPlaylist(paneKey, files, input.files[0].name);
       }
@@ -1017,12 +1042,18 @@
         relPath: p
       }));
 
-      // 第一个必须是拖入的文件（primary），其余随机
-      let primaryItem = items.find(it => it.path === droppedFirst) || items[0];
-      let rest = items.filter(it => it !== primaryItem);
-      rest = shuffle(rest);
+      const primaryItem = items.find(it => it.path === droppedFirst) || items[0];
+      const rest = items.filter(it => it !== primaryItem);
 
-      const ordered = [primaryItem, ...rest];
+      let ordered;
+      if (paneKey === 'left') {
+        ordered = [primaryItem, ...shuffle(rest)];
+      } else {
+        // 右侧：后端已按 同级名称 → 子目录 排序，这里保持 rest 顺序
+        rest.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' }));
+        ordered = [primaryItem, ...rest];
+      }
+
       const st = state[paneKey];
       st.files = ordered;
       st.index = 0;
@@ -1088,7 +1119,7 @@
   });
 
   // 初始化
-  fitToStage();
+  layoutPanes();
   initDefaultAudio();
   applyMasterVolume(masterVolInitial);
   masterVolSlider.value = masterVolInitial;
@@ -1098,6 +1129,9 @@
   panes.right.label.textContent = '拖入视频/文件夹';
 
   initTauriDragDrop();
+
+  // 窗口大小变化时同步布局
+  window.addEventListener('resize', layoutPanes);
 })();
 </script>
 </body>
