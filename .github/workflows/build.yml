@@ -1,4 +1,4 @@
-name: Build Player
+name: Build Player Debug
 
 on:
   push:
@@ -130,25 +130,27 @@ jobs:
           $json.build.beforeBuildCommand = ""
           $json.build.beforeDevCommand = ""
           $json.bundle.active = $false
+          if ($null -eq $json.app) { $json | Add-Member -NotePropertyName app -NotePropertyValue ([PSCustomObject]@{}) }
+          $json.app | Add-Member -NotePropertyName withGlobalTauri -NotePropertyValue $true -Force
           $json | ConvertTo-Json -Depth 10 | Set-Content $path -Encoding UTF8
 
-      - name: Build Tauri
-        run: npx tauri build
+      - name: Build Tauri (Debug)
+        run: npx tauri build --debug
         env:
           TAURI_PRIVATE_KEY: ""
           TAURI_KEY_PASSWORD: ""
 
-      - name: Collect portable exe
+      - name: Collect debug exe
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Path "src-tauri/target/release" -Filter "*.exe" | Where-Object { $_.Name -notlike "*setup*" -and $_.Name -notlike "*bundle*" } | Select-Object -First 1
-          if (-not $exe) { throw "未找到 exe" }
+          $exe = Get-ChildItem -Path "src-tauri/target/debug" -Filter "*.exe" | Where-Object { $_.Name -notlike "*setup*" -and $_.Name -notlike "*bundle*" } | Select-Object -First 1
+          if (-not $exe) { throw "未找到 debug exe" }
           New-Item -ItemType Directory -Force -Path artifact | Out-Null
-          Copy-Item $exe.FullName artifact/ClickTrainer.exe
-          Write-Host "已收集: $($exe.Name) -> artifact/ClickTrainer.exe"
+          Copy-Item $exe.FullName artifact/ClickTrainer-Debug.exe
+          Write-Host "已收集: $($exe.Name) -> artifact/ClickTrainer-Debug.exe"
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClickTrainer-Portable
-          path: artifact/ClickTrainer.exe
+          name: ClickTrainer-Debug
+          path: artifact/ClickTrainer-Debug.exe
