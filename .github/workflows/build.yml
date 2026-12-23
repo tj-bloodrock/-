@@ -1,0 +1,63 @@
+name: Build Player
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri CLI
+        run: npm install -D @tauri-apps/cli@latest
+
+      - name: Prepare frontend folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item index.html dist/index.html
+
+      - name: Init Tauri
+        run: npx tauri init --ci --app-name "ClickTrainer" --window-title "双栏媒体播放器" --frontend-dist "../dist" --dev-url "http://localhost:1420"
+
+      - name: Patch Tauri Config
+        shell: pwsh
+        run: |
+          $path = "src-tauri/tauri.conf.json"
+          $json = Get-Content $path -Raw | ConvertFrom-Json
+          $json.identifier = "com.clicktrainer.desktop"
+          $json.build.beforeBuildCommand = ""
+          $json.build.beforeDevCommand = ""
+          $json.bundle.active = $false
+          $json | ConvertTo-Json -Depth 10 | Set-Content $path -Encoding UTF8
+
+      - name: Build Tauri
+        run: npx tauri build
+        env:
+          TAURI_PRIVATE_KEY: ""
+          TAURI_KEY_PASSWORD: ""
+
+      - name: Collect portable exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "src-tauri/target/release" -Filter "*.exe" | Where-Object { $_.Name -notlike "*setup*" -and $_.Name -notlike "*bundle*" } | Select-Object -First 1
+          if (-not $exe) { throw "未找到 exe" }
+          New-Item -ItemType Directory -Force -Path artifact | Out-Null
+          Copy-Item $exe.FullName artifact/ClickTrainer.exe
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClickTrainer-Portable
+          path: artifact/ClickTrainer.exe
