@@ -36,6 +36,7 @@ jobs:
         run: |
           $rs = @'
           use std::path::{Path, PathBuf};
+          use std::collections::HashSet;
 
           const MEDIA_EXTS: &[&str] = &[
               "mp4", "mkv", "ts", "webm", "mov", "avi", "m4v", "3gp", "flv",
@@ -52,50 +53,105 @@ jobs:
               }
           }
 
-          fn collect_media_in_dir(dir: &Path, out: &mut Vec<String>) {
+          fn collect_direct_media(dir: &Path, out: &mut Vec<PathBuf>) {
               if let Ok(entries) = std::fs::read_dir(dir) {
-                  let mut items: Vec<PathBuf> = entries
+                  let mut files: Vec<PathBuf> = entries
                       .filter_map(|e| e.ok().map(|x| x.path()))
+                      .filter(|p| p.is_file() && is_media_file(p))
                       .collect();
-                  items.sort();
-                  for path in items {
-                      if path.is_dir() {
-                          collect_media_in_dir(&path, out);
-                      } else if is_media_file(&path) {
-                          if let Some(s) = path.to_str() {
-                              out.push(s.to_string());
-                          }
-                      }
-                  }
+                  files.sort();
+                  out.extend(files);
               }
           }
 
-          pub fn scan_media(paths: Vec<String>) -> Vec<String> {
-              let mut out = Vec::new();
-              for p in paths {
-                  let path = Path::new(&p);
-                  if path.is_dir() {
-                      collect_media_in_dir(path, &mut out);
-                  } else if path.is_file() {
-                      if is_media_file(path) {
-                          if let Some(s) = path.to_str() {
-                              out.push(s.to_string());
-                          }
+          fn collect_subdirs(dir: &Path) -> Vec<PathBuf> {
+              if let Ok(entries) = std::fs::read_dir(dir) {
+                  let mut dirs: Vec<PathBuf> = entries
+                      .filter_map(|e| e.ok().map(|x| x.path()))
+                      .filter(|p| p.is_dir())
+                      .collect();
+                  dirs.sort();
+                  dirs
+              } else {
+                  Vec::new()
+              }
+          }
+
+          fn collect_recursive_in_order(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+              // 先当前目录文件
+              let mut direct = Vec::new();
+              collect_direct_media(dir, &mut direct);
+              for f in direct {
+                  if seen.insert(f.clone()) {
+                      out.push(f);
+                  }
+              }
+              // 再按名称排序子目录，递归
+              let subdirs = collect_subdirs(dir);
+              for sub in subdirs {
+                  collect_recursive_in_order(&sub, out, seen);
+              }
+          }
+
+          pub fn scan_media(paths: Vec<String>, primary: Option<String>) -> Vec<String> {
+              let mut out: Vec<PathBuf> = Vec::new();
+              let mut seen: HashSet<PathBuf> = HashSet::new();
+
+              // 记录用户拖入的原始路径
+              let mut primary_path: Option<PathBuf> = None;
+              for p in &paths {
+                  let pb = PathBuf::from(p);
+                  if primary_path.is_none() {
+                      primary_path = Some(pb.clone());
+                  }
+              }
+              if let Some(ref pstr) = primary {
+                  let pp = PathBuf::from(pstr);
+                  if pp.exists() {
+                      primary_path = Some(pp);
+                  }
+              }
+
+              // 1. 优先加入拖入的 primary 文件
+              if let Some(ref pp) = primary_path {
+                  if pp.is_file() && is_media_file(pp) {
+                      if seen.insert(pp.clone()) {
+                          out.push(pp.clone());
                       }
+                  }
+              }
+
+              // 2. 处理拖入的路径
+              for p in &paths {
+                  let path = Path::new(p);
+                  if path.is_dir() {
+                      // 拖入的是目录：从该目录开始按规则递归
+                      collect_recursive_in_order(path, &mut out, &mut seen);
+                  } else if path.is_file() {
+                      // 拖入的是文件：以它所在目录为根
                       if let Some(parent) = path.parent() {
-                          let mut siblings = Vec::new();
-                          collect_media_in_dir(parent, &mut siblings);
-                          for s in siblings {
-                              if !out.contains(&s) {
-                                  out.push(s);
+                          // 同目录文件按名称排序
+                          let mut direct = Vec::new();
+                          collect_direct_media(parent, &mut direct);
+                          for f in direct {
+                              if seen.insert(f.clone()) {
+                                  out.push(f);
                               }
+                          }
+                          // 子目录递归
+                          let subdirs = collect_subdirs(parent);
+                          for sub in subdirs {
+                              collect_recursive_in_order(&sub, &mut out, &mut seen);
                           }
                       }
                   }
               }
-              out.sort();
-              out.dedup();
-              out
+
+              // 3. 兜底：如果 primary 文件所在目录和上面重复扫描没关系；排序后返回字符串
+              // 注意：不在这里整体排序，否则会破坏“primary 优先、同级、子目录”顺序
+              out.into_iter()
+                  .filter_map(|p| p.to_str().map(|s| s.to_string()))
+                  .collect()
           }
           '@
           $rs | Set-Content -Path "src-tauri/src/scan_media.rs" -Encoding UTF8
@@ -107,8 +163,8 @@ jobs:
           mod scan_media;
 
           #[tauri::command]
-          fn scan_media_command(paths: Vec<String>) -> Vec<String> {
-              scan_media::scan_media(paths)
+          fn scan_media_command(paths: Vec<String>, primary: Option<String>) -> Vec<String> {
+              scan_media::scan_media(paths, primary)
           }
 
           #[cfg_attr(mobile, tauri::mobile_entry_point)]
