@@ -8,7 +8,7 @@
   * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%;
-    background: #0b0e14;
+    background: #000;
     color: #e0e6f0;
     font-family: 'Segoe UI', Roboto, system-ui, sans-serif;
     overflow: hidden;
@@ -20,7 +20,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #05070b;
+    background: #000;
     overflow: hidden;
     position: relative;
   }
@@ -326,13 +326,13 @@
   };
 
   const state = {
-    left:  { files: [], index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true },
-    right: { files: [], index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true },
+    left:  { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true },
+    right: { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true },
     activeAudioPane: 'right',
     lockedHeight: null,
     imageTimer: null,
     imageDuration: 3,
-    sessionId: 0
+    timerSessions: { left: 0, right: 0 }
   };
 
   const IMG_EXTS = ['jpg','jpeg','png','gif','webp','bmp','svg'];
@@ -354,7 +354,17 @@
     return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
   }
 
-  // ---------- 布局 ----------
+  // ---------- 洗牌（Fisher-Yates） ----------
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // ---------- 严格贴合当前右侧内容比例 ----------
   function getRatios() {
     const rRatio = state.right.ratio || 16 / 9;
     const lRatio = Math.min(state.left.ratio || 9 / 16, 1);
@@ -379,6 +389,7 @@
     state.lockedHeight = finalH;
   }
 
+  // 内容比例变化后：严格把总窗口调整到该比例可容纳的最大尺寸
   function fitToStage() {
     const stageW = stage.clientWidth;
     const stageH = stage.clientHeight;
@@ -390,17 +401,9 @@
 
   window.addEventListener('resize', fitToStage);
 
-  const ro = new ResizeObserver((entries) => {
-    for (const entry of entries) {
-      const rect = entry.contentRect;
-      const { totalRatio } = getRatios();
-      const targetW = rect.height * totalRatio;
-      if (Math.abs(rect.width - targetW) > 2) applySize(rect.height);
-    }
-  });
-  ro.observe(root);
+  // 不再用 ResizeObserver 强迫校正，避免用户拖拽窗口时被拉回；只响应内容比例变化
 
-  // ---------- 音频互斥（不影响播放调度） ----------
+  // ---------- 音频互斥 ----------
   function setActiveAudio(paneKey) {
     state.activeAudioPane = paneKey;
     ['left','right'].forEach(k => {
@@ -455,40 +458,29 @@
     if (state.left.activeType === 'img' && state.left.files[state.left.index]) {
       const f = state.left.files[state.left.index];
       if (f && !isGifFile(f.name || '')) {
-        clearImageTimer();
+        clearImageTimerFor('left');
         scheduleNextImage('left', state.imageDuration * 1000);
       }
     }
   });
 
-  // ---------- 定时器（分左右窗口独立会话） ----------
-  const timerSessions = { left: 0, right: 0 };
-
+  // ---------- 定时器 ----------
   function clearImageTimerFor(paneKey) {
     if (paneKey === 'left' && state.imageTimer) {
       clearTimeout(state.imageTimer);
       state.imageTimer = null;
     }
-    timerSessions[paneKey]++;
-  }
-
-  // 兼容旧调用：默认清左侧
-  function clearImageTimer() {
-    clearImageTimerFor('left');
-    clearImageTimerFor('right');
-    state.sessionId++;
+    state.timerSessions[paneKey]++;
   }
 
   function scheduleNextImage(paneKey, ms) {
-    if (paneKey !== 'left') return; // 定时图片切换仅用于左侧
+    if (paneKey !== 'left') return;
     clearImageTimerFor('left');
-    const session = timerSessions.left;
+    const session = state.timerSessions.left;
     state.imageTimer = setTimeout(() => {
-      if (session !== timerSessions.left) return;
+      if (session !== state.timerSessions.left) return;
       state.imageTimer = null;
-      if (state.left.autoPlay) {
-        playNextAny('left');
-      }
+      if (state.left.autoPlay) playNextAny('left');
     }, ms);
   }
 
@@ -567,7 +559,7 @@
   // ---------- 左侧图片 / GIF 调度 ----------
   function scheduleLeftImageOrGif(file, url, imgEl, durationMs) {
     clearImageTimerFor('left');
-    const session = timerSessions.left;
+    const session = state.timerSessions.left;
 
     if (!isGifFile(file.name)) {
       scheduleNextImage('left', durationMs);
@@ -577,7 +569,7 @@
     imgEl.onload = null;
 
     file.arrayBuffer().then(buf => {
-      if (session !== timerSessions.left) return;
+      if (session !== state.timerSessions.left) return;
       const gifMs = parseGifDuration(buf);
 
       if (!gifMs || gifMs <= 0) {
@@ -587,7 +579,7 @@
 
       if (gifMs >= durationMs) {
         state.imageTimer = setTimeout(() => {
-          if (session !== timerSessions.left) return;
+          if (session !== state.timerSessions.left) return;
           state.imageTimer = null;
           if (state.left.autoPlay) playNextAny('left');
         }, gifMs);
@@ -596,7 +588,7 @@
 
       let elapsed = 0;
       const tick = () => {
-        if (session !== timerSessions.left) return;
+        if (session !== state.timerSessions.left) return;
         elapsed += gifMs;
         if (elapsed >= durationMs) {
           state.imageTimer = null;
@@ -610,7 +602,7 @@
       };
       state.imageTimer = setTimeout(tick, gifMs);
     }).catch(() => {
-      if (session !== timerSessions.left) return;
+      if (session !== state.timerSessions.left) return;
       scheduleNextImage('left', durationMs);
     });
   }
@@ -621,12 +613,10 @@
       const out = [];
       let pending = entries.length;
       if (pending === 0) { resolve(out); return; }
-
       const done = () => {
         pending--;
         if (pending === 0) resolve(out);
       };
-
       entries.forEach(entry => {
         if (entry.isFile) {
           entry.file(file => {
@@ -642,10 +632,7 @@
           const newBase = basePath ? basePath + '/' + dirName : dirName;
           const readAll = () => {
             reader.readEntries(async (batch) => {
-              if (batch.length === 0) {
-                done();
-                return;
-              }
+              if (batch.length === 0) { done(); return; }
               const sub = await flattenEntries(batch, newBase);
               out.push(...sub);
               readAll();
@@ -680,7 +667,6 @@
     p.video.load();
 
     p.label.textContent = file.name;
-
     p.video.muted = (state.activeAudioPane !== paneKey);
     p.video.volume = parseInt(masterVolSlider.value, 10) / 100;
 
@@ -838,14 +824,31 @@
     updatePlayButtonUI(paneKey);
   }
 
+  // ---------- 随机不重复播放顺序 ----------
   function playNextAny(paneKey) {
     const st = state[paneKey];
     if (!st.files || st.files.length === 0) return;
-    st.index = (st.index + 1) % st.files.length;
+
+    // 标记当前已播
+    const current = st.files[st.index];
+    if (current) st.played.add(current);
+
+    // 找未播过的
+    let candidates = st.files.filter(f => !st.played.has(f));
+    if (candidates.length === 0) {
+      // 一轮播完，重置已播集合（保留当前正在播的会被重新排进？我们重新洗牌全部文件，但避免立刻重复当前）
+      st.played.clear();
+      // 如果文件数>1，排除当前文件后洗牌
+      candidates = st.files.filter(f => f !== current);
+      if (candidates.length === 0) candidates = st.files.slice();
+    }
+
+    const next = candidates[Math.floor(Math.random() * candidates.length)];
+    st.index = st.files.indexOf(next);
     st.autoPlay = true;
-    const item = st.files[st.index];
-    if (item && item.url) loadTauriItem(paneKey, item);
-    else loadFileToPane(paneKey, item, true);
+
+    if (next && next.url) loadTauriItem(paneKey, next);
+    else loadFileToPane(paneKey, next, true);
   }
 
   function playPrevAny(paneKey) {
@@ -858,28 +861,42 @@
     else loadFileToPane(paneKey, item, true);
   }
 
-  // 通用播放列表设置：保持用户拖入文件优先，其后同级按名，再递归子目录，最后循环
+  // ---------- 设置播放列表 ----------
   function setPlaylist(paneKey, files, primaryName) {
     if (!files || files.length === 0) return;
-    const st = state[paneKey];
-    st.files = files.map(item => item.file || item);
-    st.files.sort((a, b) => {
-      const na = (a.name || '');
-      const nb = (b.name || '');
-      return na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' });
+
+    // 统一成对象列表，保留相对路径/名称
+    let items = files.map(item => {
+      if (item.file) {
+        return { file: item.file, name: item.file.name, relPath: item.relPath || item.file.name };
+      }
+      return item;
     });
 
+    // 若指定了 primaryName，把它移到第一个，其余洗牌
+    let primary = null;
     if (primaryName) {
-      const idx = st.files.findIndex(f => (f.name || f.path) === primaryName || (f.name || '').endsWith(primaryName));
-      if (idx > 0) {
-        const [primary] = st.files.splice(idx, 1);
-        st.files.unshift(primary);
+      const idx = items.findIndex(it => (it.name || it.relPath) === primaryName ||
+        (it.relPath || '').endsWith('/' + primaryName) ||
+        (it.relPath || '').endsWith('\\' + primaryName));
+      if (idx >= 0) {
+        primary = items.splice(idx, 1)[0];
       }
     }
 
+    const rest = shuffle(items);
+    const ordered = primary ? [primary, ...rest] : rest;
+
+    const st = state[paneKey];
+    st.files = ordered;
     st.index = 0;
+    st.played = new Set();
     st.autoPlay = true;
-    loadFileToPane(paneKey, st.files[0], true);
+    if (ordered[0] && ordered[0].file) {
+      loadFileToPane(paneKey, ordered[0].file, true);
+    } else {
+      loadTauriItem(paneKey, ordered[0]);
+    }
   }
 
   function handleDrop(paneKey, dataTransfer) {
@@ -894,7 +911,7 @@
       }
       if (entries.length) {
         flattenEntries(entries, '').then(list => {
-          if (list.length) setPlaylist(paneKey, list);
+          if (list.length) setPlaylist(paneKey, list, list[0]?.file?.name);
         });
         return;
       }
@@ -990,7 +1007,6 @@
     try {
       const { invoke, convertFileSrc } = window.__TAURI__.core;
       const droppedFirst = paths[0] || '';
-      // 后端会优先把拖入的文件放第一位，再同级排序、子目录递归
       const result = await invoke('scan_media_command', { paths, primary: droppedFirst });
       if (!Array.isArray(result) || result.length === 0) return;
 
@@ -1001,11 +1017,18 @@
         relPath: p
       }));
 
+      // 第一个必须是拖入的文件（primary），其余随机
+      let primaryItem = items.find(it => it.path === droppedFirst) || items[0];
+      let rest = items.filter(it => it !== primaryItem);
+      rest = shuffle(rest);
+
+      const ordered = [primaryItem, ...rest];
       const st = state[paneKey];
-      st.files = items;
+      st.files = ordered;
       st.index = 0;
+      st.played = new Set();
       st.autoPlay = true;
-      loadTauriItem(paneKey, items[0]);
+      loadTauriItem(paneKey, ordered[0]);
     } catch (err) {
       console.error('Tauri scan_media_command failed:', err);
     }
