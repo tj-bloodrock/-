@@ -121,6 +121,23 @@ jobs:
           '@
           $lib | Set-Content -Path "src-tauri/src/lib.rs" -Encoding UTF8
 
+      - name: Write capabilities
+        shell: pwsh
+        run: |
+          $cap = @'
+          {
+            "$schema": "../gen/schemas/desktop-schema.json",
+            "identifier": "default",
+            "description": "Capability for the main window",
+            "windows": ["main"],
+            "permissions": [
+              "core:default",
+              "core:asset:default"
+            ]
+          }
+          '@
+          $cap | Set-Content -Path "src-tauri/capabilities/default.json" -Encoding UTF8
+
       - name: Patch Tauri Config
         shell: pwsh
         run: |
@@ -130,9 +147,37 @@ jobs:
           $json.build.beforeBuildCommand = ""
           $json.build.beforeDevCommand = ""
           $json.bundle.active = $false
-          if ($null -eq $json.app) { $json | Add-Member -NotePropertyName app -NotePropertyValue ([PSCustomObject]@{}) }
+
+          if ($null -eq $json.app) {
+            $json | Add-Member -NotePropertyName app -NotePropertyValue ([PSCustomObject]@{})
+          }
           $json.app | Add-Member -NotePropertyName withGlobalTauri -NotePropertyValue $true -Force
-          $json | ConvertTo-Json -Depth 10 | Set-Content $path -Encoding UTF8
+
+          if ($null -eq $json.app.security) {
+            $json.app | Add-Member -NotePropertyName security -NotePropertyValue ([PSCustomObject]@{})
+          }
+          $assetProto = [PSCustomObject]@{
+            enable = $true
+            scope  = @("**")
+          }
+          $json.app.security | Add-Member -NotePropertyName assetProtocol -NotePropertyValue $assetProto -Force
+
+          if ($null -eq $json.app.windows -or $json.app.windows.Count -eq 0) {
+            $win = [PSCustomObject]@{
+              label = "main"
+              title = "双栏媒体播放器"
+              width = 1000
+              height = 700
+              dragDropEnabled = $true
+            }
+            $json.app | Add-Member -NotePropertyName windows -NotePropertyValue @($win) -Force
+          } else {
+            foreach ($w in $json.app.windows) {
+              $w | Add-Member -NotePropertyName dragDropEnabled -NotePropertyValue $true -Force
+            }
+          }
+
+          $json | ConvertTo-Json -Depth 20 | Set-Content $path -Encoding UTF8
 
       - name: Build Tauri (Debug)
         run: npx tauri build --debug
