@@ -59,7 +59,6 @@ jobs:
                       .filter_map(|e| e.ok().map(|x| x.path()))
                       .collect();
                   items.sort();
-                  // 先当前目录的文件
                   for path in &items {
                       if path.is_file() && is_media_file(path) {
                           if seen.insert(path.clone()) {
@@ -67,7 +66,6 @@ jobs:
                           }
                       }
                   }
-                  // 再按名称排序子目录递归
                   for path in &items {
                       if path.is_dir() {
                           collect_recursive_ordered(path, out, seen);
@@ -79,11 +77,8 @@ jobs:
           pub fn scan_media(paths: Vec<String>, primary: Option<String>) -> Vec<String> {
               let mut out: Vec<PathBuf> = Vec::new();
               let mut seen: HashSet<PathBuf> = HashSet::new();
-
-              // 记录拖入的 primary
               let primary_path = primary.map(PathBuf::from);
 
-              // 对每个拖入路径扫描其根目录（如果是文件，取其父目录）
               for p in &paths {
                   let path = Path::new(p);
                   let root = if path.is_dir() {
@@ -96,7 +91,6 @@ jobs:
                   collect_recursive_ordered(root, &mut out, &mut seen);
               }
 
-              // 如果 primary 文件存在且不在 out 中，放到最前
               if let Some(pp) = primary_path {
                   if pp.is_file() && is_media_file(&pp) {
                       if let Some(pos) = out.iter().position(|x| x == &pp) {
@@ -148,7 +142,9 @@ jobs:
             "permissions": [
               "core:default",
               "core:window:allow-set-size",
-              "core:window:allow-inner-size"
+              "core:window:allow-set-position",
+              "core:window:allow-inner-size",
+              "core:window:allow-outer-position"
             ]
           }
           '@
@@ -200,6 +196,7 @@ jobs:
               width = 1000
               height = 700
               dragDropEnabled = $true
+              decorations = $true
             }
             $json.app | Add-Member -NotePropertyName windows -NotePropertyValue @($win) -Force
           } else {
