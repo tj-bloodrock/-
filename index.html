@@ -757,7 +757,6 @@
         fitToStage();
 
         if (paneKey === 'left') {
-          // Tauri 路径下普通图片按设定时长切换
           scheduleNextImage(state.imageDuration * 1000);
         }
       };
@@ -847,6 +846,7 @@
 
   function handleDrop(paneKey, dataTransfer) {
     if (!dataTransfer) return;
+    console.log('[HTML5 drop]', paneKey, 'files:', dataTransfer.files && dataTransfer.files.length);
     const items = dataTransfer.items;
     if (items && items.length) {
       const entries = [];
@@ -925,14 +925,17 @@
 
   // ---------- Tauri 2 拖放 ----------
   async function initTauriDragDrop() {
+    console.log('[Tauri check] __TAURI__ =', !!window.__TAURI__);
     if (!window.__TAURI__) return;
     try {
       const { getCurrentWebview } = window.__TAURI__.webview;
       await getCurrentWebview().onDragDropEvent((event) => {
+        console.log('[Tauri drag event]', event);
         const payload = event.payload;
         if (payload.type === 'drop') {
           const paths = payload.paths || [];
           const pos = payload.position || { x: 0, y: 0 };
+          console.log('[Tauri drop] paths:', paths, 'pos:', pos);
           if (paths.length) {
             const dpr = window.devicePixelRatio || 1;
             const x = pos.x / dpr;
@@ -942,15 +945,18 @@
           }
         }
       });
+      console.log('[Tauri drag] onDragDropEvent registered');
     } catch (err) {
-      console.warn('Tauri drag drop init failed:', err);
+      console.warn('[Tauri drag drop init failed]', err);
     }
   }
 
   async function handleTauriDrop(paneKey, paths) {
     try {
       const { invoke, convertFileSrc } = window.__TAURI__.core;
+      console.log('[Tauri invoke] scan_media_command with', paths);
       const result = await invoke('scan_media_command', { paths });
+      console.log('[Tauri scan_media result]', result);
 
       if (!Array.isArray(result) || result.length === 0) {
         console.warn('scan_media_command returned empty:', result);
@@ -973,7 +979,7 @@
       st.index = 0;
       loadTauriItem(paneKey, items[0]);
     } catch (err) {
-      console.error('Tauri scan_media_command failed:', err);
+      console.error('[Tauri scan_media_command failed]', err);
     }
   }
 
