@@ -29,7 +29,7 @@ jobs:
           Copy-Item index.html dist/index.html
 
       - name: Init Tauri
-        run: npx tauri init --ci --app-name "ClickTrainer" --window-title "双栏媒体播放器" --frontend-dist "../dist" --dev-url "http://localhost:1420"
+        run: npx tauri init --ci --app-name "ClickTrainer" --window-title "双窗口播放器" --frontend-dist "../dist" --dev-url "http://localhost:1420"
 
       - name: Write Rust scan_media module
         shell: pwsh
@@ -53,19 +53,24 @@ jobs:
               }
           }
 
-          fn collect_recursive(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+          fn collect_recursive_ordered(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
               if let Ok(entries) = std::fs::read_dir(dir) {
                   let mut items: Vec<PathBuf> = entries
                       .filter_map(|e| e.ok().map(|x| x.path()))
                       .collect();
                   items.sort();
-                  for path in items {
-                      if path.is_dir() {
-                          collect_recursive(&path, out, seen);
-                      } else if path.is_file() && is_media_file(&path) {
+                  // 先当前目录的文件
+                  for path in &items {
+                      if path.is_file() && is_media_file(path) {
                           if seen.insert(path.clone()) {
-                              out.push(path);
+                              out.push(path.clone());
                           }
+                      }
+                  }
+                  // 再按名称排序子目录递归
+                  for path in &items {
+                      if path.is_dir() {
+                          collect_recursive_ordered(path, out, seen);
                       }
                   }
               }
@@ -75,24 +80,30 @@ jobs:
               let mut out: Vec<PathBuf> = Vec::new();
               let mut seen: HashSet<PathBuf> = HashSet::new();
 
-              // 优先把拖入的 primary 文件加入
-              if let Some(ref pstr) = primary {
-                  let pp = PathBuf::from(pstr);
-                  if pp.is_file() && is_media_file(&pp) {
-                      if seen.insert(pp.clone()) {
-                          out.push(pp.clone());
-                      }
-                  }
-              }
+              // 记录拖入的 primary
+              let primary_path = primary.map(PathBuf::from);
 
-              // 对每个拖入路径：目录则递归，文件则取其父目录递归
+              // 对每个拖入路径扫描其根目录（如果是文件，取其父目录）
               for p in &paths {
                   let path = Path::new(p);
-                  if path.is_dir() {
-                      collect_recursive(path, &mut out, &mut seen);
-                  } else if path.is_file() {
-                      if let Some(parent) = path.parent() {
-                          collect_recursive(parent, &mut out, &mut seen);
+                  let root = if path.is_dir() {
+                      path
+                  } else if let Some(parent) = path.parent() {
+                      parent
+                  } else {
+                      continue;
+                  };
+                  collect_recursive_ordered(root, &mut out, &mut seen);
+              }
+
+              // 如果 primary 文件存在且不在 out 中，放到最前
+              if let Some(pp) = primary_path {
+                  if pp.is_file() && is_media_file(&pp) {
+                      if let Some(pos) = out.iter().position(|x| x == &pp) {
+                          let item = out.remove(pos);
+                          out.insert(0, item);
+                      } else {
+                          out.insert(0, pp);
                       }
                   }
               }
@@ -135,7 +146,9 @@ jobs:
             "description": "Capability for the main window",
             "windows": ["main"],
             "permissions": [
-              "core:default"
+              "core:default",
+              "core:window:allow-set-size",
+              "core:window:allow-inner-size"
             ]
           }
           '@
@@ -146,13 +159,11 @@ jobs:
         run: |
           $cargoPath = "src-tauri/Cargo.toml"
           $content = Get-Content $cargoPath -Raw
-          # 在 [dependencies] 下添加 tauri devtools feature（若已有 tauri 行则替换）
           if ($content -match 'tauri\s*=\s*\{[^}]*\}') {
             $content = $content -replace 'tauri\s*=\s*\{([^}]*)\}', 'tauri = { $1, features = ["devtools"] }'
           } elseif ($content -match '(?m)^tauri\s*=\s*".*"$') {
             $content = $content -replace '(?m)^tauri\s*=\s*".*"$', 'tauri = { version = "2", features = ["devtools"] }'
           } else {
-            # 如果没有 tauri 依赖行，追加
             $content = $content -replace '\[dependencies\]', "[dependencies]`ntauri = { version = `"2`", features = [`"devtools`"] }"
           }
           $content | Set-Content $cargoPath -Encoding UTF8
@@ -163,6 +174,7 @@ jobs:
           $path = "src-tauri/tauri.conf.json"
           $json = Get-Content $path -Raw | ConvertFrom-Json
           $json.identifier = "com.clicktrainer.desktop"
+          $json.productName = "双窗口播放器"
           $json.build.beforeBuildCommand = ""
           $json.build.beforeDevCommand = ""
           $json.bundle.active = $false
@@ -184,7 +196,7 @@ jobs:
           if ($null -eq $json.app.windows -or $json.app.windows.Count -eq 0) {
             $win = [PSCustomObject]@{
               label = "main"
-              title = "双栏媒体播放器"
+              title = "双窗口播放器"
               width = 1000
               height = 700
               dragDropEnabled = $true
@@ -192,6 +204,7 @@ jobs:
             $json.app | Add-Member -NotePropertyName windows -NotePropertyValue @($win) -Force
           } else {
             foreach ($w in $json.app.windows) {
+              $w | Add-Member -NotePropertyName title -NotePropertyValue "双窗口播放器" -Force
               $w | Add-Member -NotePropertyName dragDropEnabled -NotePropertyValue $true -Force
             }
           }
@@ -210,11 +223,11 @@ jobs:
           $exe = Get-ChildItem -Path "src-tauri/target/release" -Filter "*.exe" | Where-Object { $_.Name -notlike "*setup*" -and $_.Name -notlike "*bundle*" } | Select-Object -First 1
           if (-not $exe) { throw "未找到 exe" }
           New-Item -ItemType Directory -Force -Path artifact | Out-Null
-          Copy-Item $exe.FullName artifact/ClickTrainer.exe
-          Write-Host "已收集: $($exe.Name) -> artifact/ClickTrainer.exe"
+          Copy-Item $exe.FullName artifact/双窗口播放器.exe
+          Write-Host "已收集: $($exe.Name) -> artifact/双窗口播放器.exe"
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClickTrainer-Portable
-          path: artifact/ClickTrainer.exe
+          name: DoubleWindowPlayer
+          path: artifact/双窗口播放器.exe
