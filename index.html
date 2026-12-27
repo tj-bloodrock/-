@@ -266,8 +266,8 @@
   };
 
   const state = {
-    left:  { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true, naturalW: 0, naturalH: 0, history: [] },
-    right: { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true, naturalW: 0, naturalH: 0, history: [] },
+    left:  { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true, naturalW: 0, naturalH: 0, history: [], rootPaths: null },
+    right: { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true, naturalW: 1280, naturalH: 720, history: [], rootPaths: null },
     activeAudioPane: 'right',
     imageDuration: 3,
     timerSessions: { left: 0, right: 0 },
@@ -312,27 +312,43 @@
     return { w: window.screen.availWidth || window.innerWidth, h: window.screen.availHeight || window.innerHeight };
   }
 
+  // 默认启动：右侧按 1280×720，左侧按 9:16 高度 720 反推
   function computeTargetWindow() {
     const rRatio = getEffectiveRightRatio();
     const lRatio = getEffectiveLeftRatio();
     const avail = getScreenAvail();
+
     let H;
-    if (state.userResized && state.preferredRightHeight) H = state.preferredRightHeight;
-    else {
-      const rw = state.right.naturalW || 0;
-      const rh = state.right.naturalH || 0;
-      if (rw > 0 && rh > 0) H = Math.min(rh, avail.h);
-      else H = Math.min(avail.h, 720);
+    if (state.userResized && state.preferredRightHeight) {
+      H = state.preferredRightHeight;
+    } else if (state.right.naturalW > 0 && state.right.naturalH > 0) {
+      // 右侧已有真实媒体尺寸，按右侧自然高度，但不超过默认 720（启动默认）或屏幕
+      // 这里保持原来的“按右侧自然尺寸”行为，但初始化时 naturalH 已设为 720
+      H = Math.min(state.right.naturalH, avail.h);
+    } else {
+      // 兜底：1280×720
+      H = 720;
     }
+
     H = Math.max(H, 160);
+
     let rightW = H * rRatio;
     let leftW = H * lRatio;
     const totalW = rightW + leftW;
+
     if (totalW > avail.w) {
       const scale = avail.w / totalW;
-      H *= scale; rightW *= scale; leftW *= scale;
+      H *= scale;
+      rightW *= scale;
+      leftW *= scale;
     }
-    return { H: Math.round(H), leftW: Math.round(leftW), rightW: Math.round(rightW), totalW: Math.round(leftW + rightW) };
+
+    return {
+      H: Math.round(H),
+      leftW: Math.round(leftW),
+      rightW: Math.round(rightW),
+      totalW: Math.round(leftW + rightW)
+    };
   }
 
   function applyCssSize(target) {
@@ -349,19 +365,24 @@
       const win = getCurrentWindow();
       if (state.isSyncingWindow) return;
       state.isSyncingWindow = true;
+
       const outer = await win.outerPosition();
       const inner = await win.innerSize();
       const scale = window.devicePixelRatio || 1;
+
       const curX = outer.x / scale;
       const curY = outer.y / scale;
       const curW = inner.width / scale;
+
       let x = curX, y = curY;
       if (anchorRight) {
         const rightEdge = curX + curW;
         x = rightEdge - target.totalW;
       }
+
       await win.setPosition({ type: 'Physical', x: Math.round(x * scale), y: Math.round(y * scale) });
       await win.setSize({ type: 'Physical', width: Math.round(target.totalW * scale), height: Math.round(target.H * scale) });
+
       state.isSyncingWindow = false;
     } catch (err) {
       state.isSyncingWindow = false;
@@ -738,7 +759,6 @@
     updateSpeakerUI();
   }
 
-  // 停止当前媒体但不切换
   function unloadPaneVisual(paneKey) {
     const p = panes[paneKey];
     clearImageTimerFor(paneKey);
@@ -768,10 +788,8 @@
     const p = panes[paneKey];
     const st = state[paneKey];
 
-    // 如果尚未加载任何文件（比如启动后载入了列表但未播放），点播放键就开始
     if (!st.files || st.files.length === 0) return;
     if (st.index < 0 || !st.currentUrl) {
-      // 开始播放当前列表第一项
       st.index = 0;
       st.autoPlay = true;
       const first = st.files[0];
@@ -790,7 +808,6 @@
       }
       updatePlayButtonUI(paneKey);
     } else if (st.activeType === 'img') {
-      // 图片正在显示时点播放键：直接切下一个
       playNextRandom(paneKey);
     }
   }
@@ -806,11 +823,10 @@
     updatePlayButtonUI(paneKey);
   }
 
-  // ---------- 播放历史与随机 ----------
+  // ---------- 历史与随机 ----------
   function pushHistory(paneKey, item) {
     if (!item) return;
     const st = state[paneKey];
-    // 防止连续重复同一项
     if (st.history.length && st.history[st.history.length - 1] === item) return;
     st.history.push(item);
     if (st.history.length > 200) st.history.shift();
@@ -837,21 +853,15 @@
     else loadFileToPane(paneKey, next, true);
   }
 
-  function playNextAny(paneKey) {
-    playNextRandom(paneKey);
-  }
+  function playNextAny(paneKey) { playNextRandom(paneKey); }
 
-  // 上一个：从历史里回退，而不是随机
   function playPrevAny(paneKey) {
     const st = state[paneKey];
     if (!st.history || st.history.length === 0) return;
-    // 当前正在播的如果是历史最后一个，则弹掉它，取前一个
     let prev = null;
     if (st.history.length >= 2) {
       const current = st.history[st.history.length - 1];
-      if (current === st.files[st.index]) {
-        st.history.pop();
-      }
+      if (current === st.files[st.index]) st.history.pop();
       prev = st.history[st.history.length - 1];
     } else {
       prev = st.history[0];
@@ -864,7 +874,7 @@
     else loadFileToPane(paneKey, prev, true);
   }
 
-  // ---------- 设置播放列表 ----------
+  // ---------- 播放列表 ----------
   function setPlaylist(paneKey, files, primaryName, options = {}) {
     if (!files || files.length === 0) return;
     const { autoStart = true, saveRoot = true } = options;
@@ -898,7 +908,6 @@
       if (ordered[0] && ordered[0].file) loadFileToPane(paneKey, ordered[0].file, true);
       else loadTauriItem(paneKey, ordered[0], true);
     } else {
-      // 仅载入列表，不加载媒体，保持黑屏
       st.activeType = null;
       st.currentUrl = null;
       unloadPaneVisual(paneKey);
@@ -963,11 +972,6 @@
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch (_) {}
-  }
-
-  function rememberRootPaths(paneKey, paths) {
-    state[paneKey].rootPaths = paths && paths.length ? paths : null;
-    saveCurrentRoots();
   }
 
   async function restoreLastRoots() {
@@ -1216,6 +1220,12 @@
     }
     relayout('resize');
   });
+
+  // 初始化：右侧默认 1280×720，左侧按 9:16 高度 720
+  state.right.naturalW = 1280;
+  state.right.naturalH = 720;
+  state.right.ratio = 1280 / 720;
+  state.left.ratio = 9 / 16;
 
   relayout('init');
   initDefaultAudio();
