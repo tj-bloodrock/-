@@ -266,15 +266,16 @@
   };
 
   const state = {
-    left:  { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true, naturalW: 0, naturalH: 0 },
-    right: { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true, naturalW: 0, naturalH: 0 },
+    left:  { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 9/16, autoPlay: true, naturalW: 0, naturalH: 0, history: [] },
+    right: { files: [], played: new Set(), index: -1, currentUrl: null, activeType: null, ratio: 16/9, autoPlay: true, naturalW: 0, naturalH: 0, history: [] },
     activeAudioPane: 'right',
-    imageTimer: null,
     imageDuration: 3,
     timerSessions: { left: 0, right: 0 },
+    imageTimers: { left: null, right: null },
     userResized: false,
     preferredRightHeight: null,
-    isSyncingWindow: false
+    isSyncingWindow: false,
+    loadedFromSaved: false
   };
 
   const IMG_EXTS = ['jpg','jpeg','png','gif','webp','bmp','svg'];
@@ -304,33 +305,26 @@
     return a;
   }
 
-  // ---------- 布局与窗口同步 ----------
+  // ---------- 布局 ----------
   function getEffectiveRightRatio() { return state.right.ratio || 16 / 9; }
   function getEffectiveLeftRatio() { return Math.min(state.left.ratio || 9 / 16, 1); }
-
   function getScreenAvail() {
-    return {
-      w: window.screen.availWidth || window.innerWidth,
-      h: window.screen.availHeight || window.innerHeight
-    };
+    return { w: window.screen.availWidth || window.innerWidth, h: window.screen.availHeight || window.innerHeight };
   }
 
   function computeTargetWindow() {
     const rRatio = getEffectiveRightRatio();
     const lRatio = getEffectiveLeftRatio();
     const avail = getScreenAvail();
-
     let H;
-    if (state.userResized && state.preferredRightHeight) {
-      H = state.preferredRightHeight;
-    } else {
+    if (state.userResized && state.preferredRightHeight) H = state.preferredRightHeight;
+    else {
       const rw = state.right.naturalW || 0;
       const rh = state.right.naturalH || 0;
       if (rw > 0 && rh > 0) H = Math.min(rh, avail.h);
       else H = Math.min(avail.h, 720);
     }
     H = Math.max(H, 160);
-
     let rightW = H * rRatio;
     let leftW = H * lRatio;
     const totalW = rightW + leftW;
@@ -338,12 +332,7 @@
       const scale = avail.w / totalW;
       H *= scale; rightW *= scale; leftW *= scale;
     }
-    return {
-      H: Math.round(H),
-      leftW: Math.round(leftW),
-      rightW: Math.round(rightW),
-      totalW: Math.round(leftW + rightW)
-    };
+    return { H: Math.round(H), leftW: Math.round(leftW), rightW: Math.round(rightW), totalW: Math.round(leftW + rightW) };
   }
 
   function applyCssSize(target) {
@@ -360,24 +349,19 @@
       const win = getCurrentWindow();
       if (state.isSyncingWindow) return;
       state.isSyncingWindow = true;
-
       const outer = await win.outerPosition();
       const inner = await win.innerSize();
       const scale = window.devicePixelRatio || 1;
-
       const curX = outer.x / scale;
       const curY = outer.y / scale;
       const curW = inner.width / scale;
-
       let x = curX, y = curY;
       if (anchorRight) {
         const rightEdge = curX + curW;
         x = rightEdge - target.totalW;
       }
-
       await win.setPosition({ type: 'Physical', x: Math.round(x * scale), y: Math.round(y * scale) });
       await win.setSize({ type: 'Physical', width: Math.round(target.totalW * scale), height: Math.round(target.H * scale) });
-
       state.isSyncingWindow = false;
     } catch (err) {
       state.isSyncingWindow = false;
@@ -395,20 +379,14 @@
       const rightW = Math.round(H * rRatio);
       const leftW = Math.round(H * lRatio);
       const totalW = rightW + leftW;
-      if (Math.abs(w - totalW) > 4) {
-        state.userResized = true;
-        state.preferredRightHeight = H;
-      } else {
-        state.userResized = true;
-        state.preferredRightHeight = H;
-      }
+      state.userResized = true;
+      state.preferredRightHeight = H;
       panes.right.pane.style.width = rightW + 'px';
       panes.left.pane.style.width = leftW + 'px';
       root.style.width = totalW + 'px';
       root.style.height = H + 'px';
       return;
     }
-
     if (trigger === 'left') {
       const H = root.clientHeight || window.innerHeight;
       const rRatio = getEffectiveRightRatio();
@@ -416,16 +394,13 @@
       const rightW = Math.round(H * rRatio);
       const leftW = Math.round(H * lRatio);
       const totalW = leftW + rightW;
-
       panes.right.pane.style.width = rightW + 'px';
       panes.left.pane.style.width = leftW + 'px';
       root.style.width = totalW + 'px';
       root.style.height = H + 'px';
-
       await syncTauriWindow({ H, leftW, rightW, totalW }, true);
       return;
     }
-
     if (trigger === 'right' || trigger === 'init') {
       const target = computeTargetWindow();
       applyCssSize(target);
@@ -485,26 +460,21 @@
     }
   });
 
-  // ---------- 定时器（左右各自独立） ----------
+  // ---------- 定时器 ----------
   function clearImageTimerFor(paneKey) {
-    if (state.timerSessions[paneKey] === undefined) state.timerSessions[paneKey] = 0;
     if (state.imageTimers[paneKey]) {
       clearTimeout(state.imageTimers[paneKey]);
       state.imageTimers[paneKey] = null;
     }
     state.timerSessions[paneKey]++;
   }
-
-  // 为了左右都能用，新增独立 timer 存储
-  state.imageTimers = { left: null, right: null };
-
   function scheduleNextImage(paneKey, ms) {
     clearImageTimerFor(paneKey);
     const session = state.timerSessions[paneKey];
     state.imageTimers[paneKey] = setTimeout(() => {
       if (session !== state.timerSessions[paneKey]) return;
       state.imageTimers[paneKey] = null;
-      if (state[paneKey].autoPlay) playNextAny(paneKey);
+      if (state[paneKey].autoPlay) playNextRandom(paneKey);
     }, ms);
   }
 
@@ -554,47 +524,33 @@
     } catch (_) { return 0; }
   }
 
-  // 统一调度 GIF / 静帧，适用于浏览器 File 和 Tauri URL
-  // 规则：静帧按设定时长；GIF 一轮时长 >= 设定时长则完整播完一轮再切；一轮时长 < 设定时长则循环重播直到累计达到设定时长
   function scheduleImageOrGifForPane(paneKey, name, url, imgEl, durationMs, getArrayBuffer) {
     clearImageTimerFor(paneKey);
     const session = state.timerSessions[paneKey];
-
     if (!isGifFile(name)) {
       scheduleNextImage(paneKey, durationMs);
       return;
     }
-
-    // 断开 onload 防止重播触发重复调度
     imgEl.onload = null;
-
     getArrayBuffer().then(buf => {
       if (session !== state.timerSessions[paneKey]) return;
       const gifMs = parseGifDuration(buf);
-
-      if (!gifMs || gifMs <= 0) {
-        scheduleNextImage(paneKey, durationMs);
-        return;
-      }
-
+      if (!gifMs || gifMs <= 0) { scheduleNextImage(paneKey, durationMs); return; }
       if (gifMs >= durationMs) {
-        // 完整播完一轮再切换
         state.imageTimers[paneKey] = setTimeout(() => {
           if (session !== state.timerSessions[paneKey]) return;
           state.imageTimers[paneKey] = null;
-          if (state[paneKey].autoPlay) playNextAny(paneKey);
+          if (state[paneKey].autoPlay) playNextRandom(paneKey);
         }, gifMs);
         return;
       }
-
-      // 循环重播直到达到设定时长
       let elapsed = 0;
       const tick = () => {
         if (session !== state.timerSessions[paneKey]) return;
         elapsed += gifMs;
         if (elapsed >= durationMs) {
           state.imageTimers[paneKey] = null;
-          if (state[paneKey].autoPlay) playNextAny(paneKey);
+          if (state[paneKey].autoPlay) playNextRandom(paneKey);
           return;
         }
         imgEl.src = '';
@@ -647,7 +603,6 @@
   function loadFileToPane(paneKey, file, shouldPlay = true) {
     const p = panes[paneKey];
     const st = state[paneKey];
-
     clearImageTimerFor(paneKey);
     if (st.currentUrl && st.currentUrl.startsWith('blob:')) URL.revokeObjectURL(st.currentUrl);
     const url = URL.createObjectURL(file);
@@ -683,12 +638,7 @@
         p.curTime.textContent = '00:00';
         p.totTime.textContent = '00:00';
         relayout(paneKey);
-
-        // 统一走图片/GIF 调度
-        scheduleImageOrGifForPane(
-          paneKey, file.name, url, p.img, state.imageDuration * 1000,
-          () => file.arrayBuffer()
-        );
+        scheduleImageOrGifForPane(paneKey, file.name, url, p.img, state.imageDuration * 1000, () => file.arrayBuffer());
       };
     } else if (isVidFile(file.name)) {
       st.activeType = 'video';
@@ -713,17 +663,16 @@
           p.curTime.textContent = fmtTime(p.video.currentTime);
         }
       };
-      p.video.onended = () => { if (state[paneKey].autoPlay) playNextAny(paneKey); };
+      p.video.onended = () => { if (state[paneKey].autoPlay) playNextRandom(paneKey); };
     }
     updatePlayButtonUI(paneKey);
     updateSpeakerUI();
   }
 
   // ---------- 加载 Tauri 路径项 ----------
-  function loadTauriItem(paneKey, item) {
+  function loadTauriItem(paneKey, item, shouldPlay = true) {
     const p = panes[paneKey];
     const st = state[paneKey];
-
     clearImageTimerFor(paneKey);
     if (st.currentUrl && st.currentUrl.startsWith('blob:')) URL.revokeObjectURL(st.currentUrl);
     st.currentUrl = item.url;
@@ -758,12 +707,7 @@
         p.curTime.textContent = '00:00';
         p.totTime.textContent = '00:00';
         relayout(paneKey);
-
-        // Tauri 路径同样走统一调度，用 fetch 读取二进制解析 GIF
-        scheduleImageOrGifForPane(
-          paneKey, item.name, item.url, p.img, state.imageDuration * 1000,
-          () => fetch(item.url).then(r => r.arrayBuffer())
-        );
+        scheduleImageOrGifForPane(paneKey, item.name, item.url, p.img, state.imageDuration * 1000, () => fetch(item.url).then(r => r.arrayBuffer()));
       };
     } else if (isVidFile(item.name)) {
       st.activeType = 'video';
@@ -779,7 +723,7 @@
         }
         p.totTime.textContent = fmtTime(p.video.duration);
         relayout(paneKey);
-        p.video.play().catch(()=>{});
+        if (shouldPlay) p.video.play().catch(()=>{});
       };
       p.video.ontimeupdate = () => {
         if (p.video.duration) {
@@ -788,10 +732,29 @@
           p.curTime.textContent = fmtTime(p.video.currentTime);
         }
       };
-      p.video.onended = () => { if (state[paneKey].autoPlay) playNextAny(paneKey); };
+      p.video.onended = () => { if (state[paneKey].autoPlay) playNextRandom(paneKey); };
     }
     updatePlayButtonUI(paneKey);
     updateSpeakerUI();
+  }
+
+  // 停止当前媒体但不切换
+  function unloadPaneVisual(paneKey) {
+    const p = panes[paneKey];
+    clearImageTimerFor(paneKey);
+    p.img.classList.remove('active');
+    p.video.classList.remove('active');
+    p.img.onload = null;
+    p.video.onloadedmetadata = null;
+    p.video.ontimeupdate = null;
+    p.video.onended = null;
+    p.video.pause();
+    p.video.removeAttribute('src');
+    p.video.load();
+    p.progressFill.style.width = '0%';
+    p.curTime.textContent = '00:00';
+    p.totTime.textContent = '00:00';
+    updatePlayButtonUI(paneKey);
   }
 
   function updatePlayButtonUI(paneKey) {
@@ -800,18 +763,38 @@
     const isPlaying = !v.paused && !v.ended && v.readyState > 2;
     p.btnPlay.textContent = isPlaying ? '⏸' : '▶';
   }
+
   function togglePlay(paneKey) {
     const p = panes[paneKey];
-    if (state[paneKey].activeType === 'video') {
+    const st = state[paneKey];
+
+    // 如果尚未加载任何文件（比如启动后载入了列表但未播放），点播放键就开始
+    if (!st.files || st.files.length === 0) return;
+    if (st.index < 0 || !st.currentUrl) {
+      // 开始播放当前列表第一项
+      st.index = 0;
+      st.autoPlay = true;
+      const first = st.files[0];
+      st.history = [first];
+      if (first && first.url) loadTauriItem(paneKey, first, true);
+      else loadFileToPane(paneKey, first, true);
+      return;
+    }
+
+    if (st.activeType === 'video') {
       if (p.video.paused) {
-        state[paneKey].autoPlay = true;
+        st.autoPlay = true;
         p.video.play().catch(()=>{});
       } else {
         p.video.pause();
       }
       updatePlayButtonUI(paneKey);
+    } else if (st.activeType === 'img') {
+      // 图片正在显示时点播放键：直接切下一个
+      playNextRandom(paneKey);
     }
   }
+
   function stopPlay(paneKey) {
     const p = panes[paneKey];
     state[paneKey].autoPlay = false;
@@ -823,12 +806,24 @@
     updatePlayButtonUI(paneKey);
   }
 
-  // ---------- 随机不重复播放（左右统一） ----------
+  // ---------- 播放历史与随机 ----------
+  function pushHistory(paneKey, item) {
+    if (!item) return;
+    const st = state[paneKey];
+    // 防止连续重复同一项
+    if (st.history.length && st.history[st.history.length - 1] === item) return;
+    st.history.push(item);
+    if (st.history.length > 200) st.history.shift();
+  }
+
   function playNextRandom(paneKey) {
     const st = state[paneKey];
     if (!st.files || st.files.length === 0) return;
     const current = st.files[st.index];
-    if (current) st.played.add(current);
+    if (current) {
+      st.played.add(current);
+      pushHistory(paneKey, current);
+    }
     let candidates = st.files.filter(f => !st.played.has(f));
     if (candidates.length === 0) {
       st.played.clear();
@@ -838,7 +833,7 @@
     const next = candidates[Math.floor(Math.random() * candidates.length)];
     st.index = st.files.indexOf(next);
     st.autoPlay = true;
-    if (next && next.url) loadTauriItem(paneKey, next);
+    if (next && next.url) loadTauriItem(paneKey, next, true);
     else loadFileToPane(paneKey, next, true);
   }
 
@@ -846,19 +841,34 @@
     playNextRandom(paneKey);
   }
 
+  // 上一个：从历史里回退，而不是随机
   function playPrevAny(paneKey) {
     const st = state[paneKey];
-    if (!st.files || st.files.length === 0) return;
-    st.index = (st.index - 1 + st.files.length) % st.files.length;
+    if (!st.history || st.history.length === 0) return;
+    // 当前正在播的如果是历史最后一个，则弹掉它，取前一个
+    let prev = null;
+    if (st.history.length >= 2) {
+      const current = st.history[st.history.length - 1];
+      if (current === st.files[st.index]) {
+        st.history.pop();
+      }
+      prev = st.history[st.history.length - 1];
+    } else {
+      prev = st.history[0];
+    }
+    if (!prev) return;
+    st.index = st.files.indexOf(prev);
+    if (st.index < 0) st.index = 0;
     st.autoPlay = true;
-    const item = st.files[st.index];
-    if (item && item.url) loadTauriItem(paneKey, item);
-    else loadFileToPane(paneKey, item, true);
+    if (prev && prev.url) loadTauriItem(paneKey, prev, true);
+    else loadFileToPane(paneKey, prev, true);
   }
 
-  // ---------- 设置播放列表（左右都是 primary 优先，其余随机） ----------
-  function setPlaylist(paneKey, files, primaryName) {
+  // ---------- 设置播放列表 ----------
+  function setPlaylist(paneKey, files, primaryName, options = {}) {
     if (!files || files.length === 0) return;
+    const { autoStart = true, saveRoot = true } = options;
+
     let items = files.map(item => {
       if (item.file) return { file: item.file, name: item.file.name, relPath: item.relPath || item.file.name };
       return item;
@@ -875,11 +885,25 @@
     const ordered = primary ? [primary, ...shuffle(items)] : shuffle(items);
     const st = state[paneKey];
     st.files = ordered;
-    st.index = 0;
+    st.index = -1;
     st.played = new Set();
-    st.autoPlay = true;
-    if (ordered[0] && ordered[0].file) loadFileToPane(paneKey, ordered[0].file, true);
-    else loadTauriItem(paneKey, ordered[0]);
+    st.history = [];
+    st.autoPlay = autoStart;
+
+    if (saveRoot) saveCurrentRoots();
+
+    if (autoStart) {
+      st.index = 0;
+      pushHistory(paneKey, ordered[0]);
+      if (ordered[0] && ordered[0].file) loadFileToPane(paneKey, ordered[0].file, true);
+      else loadTauriItem(paneKey, ordered[0], true);
+    } else {
+      // 仅载入列表，不加载媒体，保持黑屏
+      st.activeType = null;
+      st.currentUrl = null;
+      unloadPaneVisual(paneKey);
+      panes[paneKey].label.textContent = `已载入 ${ordered.length} 个文件，点击播放开始`;
+    }
   }
 
   function handleDrop(paneKey, dataTransfer) {
@@ -896,7 +920,7 @@
         flattenEntries(entries, '').then(list => {
           if (list.length) {
             list.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' }));
-            setPlaylist(paneKey, list, list[0]?.file?.name);
+            setPlaylist(paneKey, list, list[0]?.file?.name, { autoStart: true, saveRoot: true });
           }
         });
         return;
@@ -906,7 +930,7 @@
       const files = Array.from(dataTransfer.files).filter(f => isMediaFile(f.name));
       if (files.length) {
         files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-        setPlaylist(paneKey, files.map(f => ({ file: f, relPath: f.name })), files[0].name);
+        setPlaylist(paneKey, files.map(f => ({ file: f, relPath: f.name })), files[0].name, { autoStart: true, saveRoot: true });
       }
     }
   }
@@ -922,10 +946,69 @@
           .filter(f => isMediaFile(f.name))
           .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
           .map(f => ({ file: f, relPath: f.name }));
-        if (files.length) setPlaylist(paneKey, files, input.files[0].name);
+        if (files.length) setPlaylist(paneKey, files, input.files[0].name, { autoStart: true, saveRoot: false });
       }
     };
     input.click();
+  }
+
+  // ---------- 记住目录 / 启动恢复 ----------
+  const STORAGE_KEY = 'dualPlayerLastRoots';
+
+  function saveCurrentRoots() {
+    try {
+      const data = {
+        leftPaths: state.left.rootPaths || null,
+        rightPaths: state.right.rootPaths || null
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (_) {}
+  }
+
+  function rememberRootPaths(paneKey, paths) {
+    state[paneKey].rootPaths = paths && paths.length ? paths : null;
+    saveCurrentRoots();
+  }
+
+  async function restoreLastRoots() {
+    if (!window.__TAURI__) return;
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    } catch (_) {}
+    if (!saved) return;
+
+    for (const paneKey of ['left', 'right']) {
+      const paths = paneKey === 'left' ? saved.leftPaths : saved.rightPaths;
+      if (!paths || !paths.length) continue;
+      try {
+        const { invoke, convertFileSrc } = window.__TAURI__.core;
+        const result = await invoke('scan_media_command', { paths, primary: null });
+        if (!Array.isArray(result) || result.length === 0) continue;
+
+        const items = result.map(p => ({
+          url: convertFileSrc(p),
+          name: p.split(/[\\/]/).pop(),
+          path: p,
+          relPath: p
+        }));
+        items.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' }));
+
+        const st = state[paneKey];
+        st.files = items;
+        st.index = -1;
+        st.played = new Set();
+        st.history = [];
+        st.autoPlay = false;
+        st.rootPaths = paths;
+
+        panes[paneKey].label.textContent = `已载入 ${items.length} 个文件，点击播放开始`;
+        unloadPaneVisual(paneKey);
+      } catch (err) {
+        console.warn('restore root failed:', paneKey, err);
+      }
+    }
+    state.loadedFromSaved = true;
   }
 
   // ---------- 控制条 ----------
@@ -967,23 +1050,16 @@
     window.addEventListener('mouseup', () => { dragging = false; });
   }
 
-  // ---------- 任意位置按住左键拖动窗口 ----------
+  // ---------- 任意位置拖动窗口 ----------
   function bindWindowDrag(paneKey) {
     const pane = panes[paneKey].pane;
     let downInfo = null;
-
     pane.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       if (e.target.closest('.controls')) return;
-      downInfo = {
-        startX: e.clientX,
-        startY: e.clientY,
-        pointerId: e.pointerId,
-        dragging: false
-      };
+      downInfo = { startX: e.clientX, startY: e.clientY, pointerId: e.pointerId, dragging: false };
       try { pane.setPointerCapture(e.pointerId); } catch (_) {}
     });
-
     pane.addEventListener('pointermove', (e) => {
       if (!downInfo || downInfo.pointerId !== e.pointerId) return;
       const dx = e.clientX - downInfo.startX;
@@ -995,7 +1071,6 @@
         }
       }
     });
-
     const end = (e) => {
       if (!downInfo || downInfo.pointerId !== e.pointerId) return;
       const wasDragging = downInfo.dragging;
@@ -1056,12 +1131,28 @@
       st.files = ordered;
       st.index = 0;
       st.played = new Set();
+      st.history = [];
       st.autoPlay = true;
-      loadTauriItem(paneKey, ordered[0]);
+      st.rootPaths = paths.slice();
+      saveCurrentRoots();
+      pushHistory(paneKey, ordered[0]);
+      loadTauriItem(paneKey, ordered[0], true);
     } catch (err) {
       console.error('Tauri scan_media_command failed:', err);
     }
   }
+
+  // ---------- ESC 退出 ----------
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (window.__TAURI__ && window.__TAURI__.window) {
+        window.__TAURI__.window.getCurrentWindow().close().catch(() => {});
+      } else {
+        window.close();
+      }
+    }
+  });
 
   // ---------- 事件绑定 ----------
   ['left','right'].forEach(key => {
@@ -1136,6 +1227,7 @@
   panes.right.label.textContent = '拖入视频/文件夹';
 
   initTauriDragDrop();
+  restoreLastRoots();
 })();
 </script>
 </body>
