@@ -195,8 +195,9 @@ jobs:
             $win = [PSCustomObject]@{
               label = "main"
               title = "双窗口播放器"
-              width = 1000
-              height = 700
+              width = 1685
+              height = 720
+              resizable = $true
               dragDropEnabled = $true
               decorations = $true
             }
@@ -204,6 +205,9 @@ jobs:
           } else {
             foreach ($w in $json.app.windows) {
               $w | Add-Member -NotePropertyName title -NotePropertyValue "双窗口播放器" -Force
+              $w | Add-Member -NotePropertyName width -NotePropertyValue 1685 -Force
+              $w | Add-Member -NotePropertyName height -NotePropertyValue 720 -Force
+              $w | Add-Member -NotePropertyName resizable -NotePropertyValue $true -Force
               $w | Add-Member -NotePropertyName dragDropEnabled -NotePropertyValue $true -Force
             }
           }
