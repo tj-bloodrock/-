@@ -312,7 +312,6 @@
     return { w: window.screen.availWidth || window.innerWidth, h: window.screen.availHeight || window.innerHeight };
   }
 
-  // 默认启动：右侧按 1280×720，左侧按 9:16 高度 720 反推
   function computeTargetWindow() {
     const rRatio = getEffectiveRightRatio();
     const lRatio = getEffectiveLeftRatio();
@@ -322,14 +321,10 @@
     if (state.userResized && state.preferredRightHeight) {
       H = state.preferredRightHeight;
     } else if (state.right.naturalW > 0 && state.right.naturalH > 0) {
-      // 右侧已有真实媒体尺寸，按右侧自然高度，但不超过默认 720（启动默认）或屏幕
-      // 这里保持原来的“按右侧自然尺寸”行为，但初始化时 naturalH 已设为 720
       H = Math.min(state.right.naturalH, avail.h);
     } else {
-      // 兜底：1280×720
       H = 720;
     }
-
     H = Math.max(H, 160);
 
     let rightW = H * rRatio;
@@ -338,17 +333,10 @@
 
     if (totalW > avail.w) {
       const scale = avail.w / totalW;
-      H *= scale;
-      rightW *= scale;
-      leftW *= scale;
+      H *= scale; rightW *= scale; leftW *= scale;
     }
 
-    return {
-      H: Math.round(H),
-      leftW: Math.round(leftW),
-      rightW: Math.round(rightW),
-      totalW: Math.round(leftW + rightW)
-    };
+    return { H: Math.round(H), leftW: Math.round(leftW), rightW: Math.round(rightW), totalW: Math.round(leftW + rightW) };
   }
 
   function applyCssSize(target) {
@@ -382,7 +370,6 @@
 
       await win.setPosition({ type: 'Physical', x: Math.round(x * scale), y: Math.round(y * scale) });
       await win.setSize({ type: 'Physical', width: Math.round(target.totalW * scale), height: Math.round(target.H * scale) });
-
       state.isSyncingWindow = false;
     } catch (err) {
       state.isSyncingWindow = false;
@@ -620,6 +607,61 @@
     });
   }
 
+  // ---------- 记住目录 / 启动恢复（只记目录，不记文件） ----------
+  const STORAGE_KEY = 'dualPlayerLastRoots';
+
+  function saveCurrentRoots() {
+    try {
+      const data = {
+        leftPaths: state.left.rootPaths || null,
+        rightPaths: state.right.rootPaths || null
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (_) {}
+  }
+
+  async function restoreLastRoots() {
+    if (!window.__TAURI__) return;
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    } catch (_) {}
+    if (!saved) return;
+
+    for (const paneKey of ['left', 'right']) {
+      const paths = paneKey === 'left' ? saved.leftPaths : saved.rightPaths;
+      if (!paths || !paths.length) continue;
+      try {
+        const { invoke, convertFileSrc } = window.__TAURI__.core;
+        const result = await invoke('scan_media_command', { paths, primary: null });
+        if (!Array.isArray(result) || result.length === 0) continue;
+
+        let items = result.map(p => ({
+          url: convertFileSrc(p),
+          name: p.split(/[\\/]/).pop(),
+          path: p,
+          relPath: p
+        }));
+        // 启动时只载入列表并随机打乱，不记录上次文件
+        items = shuffle(items);
+
+        const st = state[paneKey];
+        st.files = items;
+        st.index = -1;
+        st.played = new Set();
+        st.history = [];
+        st.autoPlay = false;
+        st.rootPaths = paths;
+
+        panes[paneKey].label.textContent = `已载入 ${items.length} 个文件，点击播放开始`;
+        unloadPaneVisual(paneKey);
+      } catch (err) {
+        console.warn('restore root failed:', paneKey, err);
+      }
+    }
+    state.loadedFromSaved = true;
+  }
+
   // ---------- 加载浏览器 File ----------
   function loadFileToPane(paneKey, file, shouldPlay = true) {
     const p = panes[paneKey];
@@ -789,10 +831,13 @@
     const st = state[paneKey];
 
     if (!st.files || st.files.length === 0) return;
+
+    // 启动恢复后尚未开始播放：点击播放时随机选一个（不是上次那个）
     if (st.index < 0 || !st.currentUrl) {
-      st.index = 0;
+      const first = st.files[Math.floor(Math.random() * st.files.length)];
+      st.index = st.files.indexOf(first);
       st.autoPlay = true;
-      const first = st.files[0];
+      st.played.add(first);
       st.history = [first];
       if (first && first.url) loadTauriItem(paneKey, first, true);
       else loadFileToPane(paneKey, first, true);
@@ -959,60 +1004,6 @@
       }
     };
     input.click();
-  }
-
-  // ---------- 记住目录 / 启动恢复 ----------
-  const STORAGE_KEY = 'dualPlayerLastRoots';
-
-  function saveCurrentRoots() {
-    try {
-      const data = {
-        leftPaths: state.left.rootPaths || null,
-        rightPaths: state.right.rootPaths || null
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch (_) {}
-  }
-
-  async function restoreLastRoots() {
-    if (!window.__TAURI__) return;
-    let saved = null;
-    try {
-      saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    } catch (_) {}
-    if (!saved) return;
-
-    for (const paneKey of ['left', 'right']) {
-      const paths = paneKey === 'left' ? saved.leftPaths : saved.rightPaths;
-      if (!paths || !paths.length) continue;
-      try {
-        const { invoke, convertFileSrc } = window.__TAURI__.core;
-        const result = await invoke('scan_media_command', { paths, primary: null });
-        if (!Array.isArray(result) || result.length === 0) continue;
-
-        const items = result.map(p => ({
-          url: convertFileSrc(p),
-          name: p.split(/[\\/]/).pop(),
-          path: p,
-          relPath: p
-        }));
-        items.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true, sensitivity: 'base' }));
-
-        const st = state[paneKey];
-        st.files = items;
-        st.index = -1;
-        st.played = new Set();
-        st.history = [];
-        st.autoPlay = false;
-        st.rootPaths = paths;
-
-        panes[paneKey].label.textContent = `已载入 ${items.length} 个文件，点击播放开始`;
-        unloadPaneVisual(paneKey);
-      } catch (err) {
-        console.warn('restore root failed:', paneKey, err);
-      }
-    }
-    state.loadedFromSaved = true;
   }
 
   // ---------- 控制条 ----------
@@ -1221,7 +1212,7 @@
     relayout('resize');
   });
 
-  // 初始化：右侧默认 1280×720，左侧按 9:16 高度 720
+  // 初始化：右侧默认 1280×720，左侧 9:16 高度 720 -> 405
   state.right.naturalW = 1280;
   state.right.naturalH = 720;
   state.right.ratio = 1280 / 720;
